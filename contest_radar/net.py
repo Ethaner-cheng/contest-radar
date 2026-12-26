@@ -8,6 +8,7 @@ import threading
 import time
 import zlib
 from collections.abc import Iterable, Iterator
+from itertools import islice
 from typing import NamedTuple
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies
@@ -46,7 +47,8 @@ def untag(s: str) -> str:
     """去掉寫成文字的 HTML 標籤；段落與換行標籤換成換行。"""
     if "<" not in s:
         return s
-    return re.sub(r"[ \t]*\n\s*", "\n", _MARKUP.sub(lambda m: "\n" if re.match(r"</?(?:p|br|div|li|h\d|tr|section|article|blockquote)\b", m[0], re.I) else "", s)).strip()
+    # 從一段空白的開頭才開始比對：一長串空白時，耗時才不會隨長度平方成長
+    return re.sub(r"(?<![ \t])[ \t]*\n\s*", "\n", _MARKUP.sub(lambda m: "\n" if re.match(r"</?(?:p|br|div|li|h\d|tr|section|article|blockquote)\b", m[0], re.I) else "", s)).strip()
 
 
 def absolute(base: str, href: object) -> str:
@@ -144,10 +146,20 @@ class PublicOnly(httpcore.NetworkBackend):
         error: Exception = httpcore.ConnectError("沒有可連線的位址")
         for address in public_addresses(host, port):
             try:
-                return Timed(self._real.connect_tcp(address, port, timeout, local_address, socket_options), self._limit)
+                return Timed(self._real.connect_tcp(address, port, self._limit.cap(timeout), local_address, socket_options), self._limit)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as e:
                 error = e
         raise error
+
+
+class ToProxy(httpcore.NetworkBackend):
+    """電腦有設代理伺服器時用：連線對象是代理，網域由代理解析，所以不檢查位址，但一樣有整體時限。"""
+
+    def __init__(self, limit: Limit):
+        self._real, self._limit = httpcore.SyncBackend(), limit
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        return Timed(self._real.connect_tcp(host, port, self._limit.cap(timeout), local_address, socket_options), self._limit)
 
 
 def unpack(chunks: Iterable[bytes], coding: str) -> Iterator[bytes]:
@@ -189,6 +201,8 @@ class Fetcher:
                                     timeout=httpx.Timeout(12, connect=6), follow_redirects=False)
         self._limit = Limit()
         self._client._transport._pool._network_backend = PublicOnly(self._limit)  # httpx 沒有公開的設定方式；測試會確認有生效
+        for proxy in filter(None, self._client._mounts.values()):
+            proxy._pool._network_backend = ToProxy(self._limit)
         self._gap = gap
         self._proxied = bool(getproxies())  # 走代理時，連線對象是代理本身
         self._next: dict[str, float] = {}
@@ -326,6 +340,7 @@ MAX_LINKS = 800
 def links_of(soup: BeautifulSoup, base: str) -> list[Link]:
     """頁面上連到其他網頁的連結。同一個網址只留一個：內文裡的優先，其次是先出現的。"""
     out: dict[str, Link] = {}
+    beside: dict[int, list] = {}
     clean = lambda s: re.sub(r"\s+", " ", printable(str(s or ""))).strip()  # noqa: E731
     for a in soup.find_all("a", href=True, limit=MAX_LINKS):
         url = absolute(base, a["href"]).split("#")[0]
@@ -337,7 +352,9 @@ def links_of(soup: BeautifulSoup, base: str) -> list[Link]:
             for _ in range(4):
                 if (box := box.parent) is None:
                     break
-                if heads := box.find_all(_HEADING, limit=2):
+                if (heads := beside.get(id(box))) is None:  # 每個區塊只看一次、只看前面一段，連結很多時才不會把整頁翻好幾百遍
+                    heads = beside[id(box)] = [t for t in islice(box.descendants, 2000) if t.name and _HEADING.match(t.name)][:2]
+                if heads:
                     text = clean(heads[0].get_text(" ", strip=True)) if len(heads) == 1 else ""
                     break
             else:

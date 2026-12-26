@@ -2,7 +2,7 @@ import platform
 import re
 import sys
 from datetime import date, timedelta
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -82,6 +82,7 @@ def test_long_feedback_still_fits_in_a_url():
     row = {"kind": "bug", "reason": "", "text": "漢" * 500, "name": "字" * 120, "url": "https://a.tw/" + "x" * 300, "deadline": None}
     url = feedback.issue_url("a/b", row, feedback.compose(row, {"搜尋詞": "詞" * 300}))
     assert len(url) <= feedback.MAX_URL and "已截短" in parse_qs(urlsplit(url).query)["body"][0]
+    assert len(quote(url, safe="")) < 7000   # 還沒登入時 GitHub 會把整個網址再編碼一次帶到登入頁，太長就會遺失內容或出錯
 
 
 @pytest.mark.parametrize("remote, want", [

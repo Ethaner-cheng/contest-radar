@@ -5,6 +5,7 @@ import pytest
 
 from contest_radar import ai, pipeline
 from contest_radar.config import Settings
+from contest_radar.dates import last_day, latest_year
 from contest_radar.db import Database
 from contest_radar.lists import contest_links
 from contest_radar.models import RawItem
@@ -115,6 +116,85 @@ def test_school_year_dates_fall_in_the_right_semester(as_of, day, said, due):
     as_of(*day)
     c = rules(SCHOOL, f"{SCHOOL}\n機械競賽 報名截止：{said}，請把握時間。")
     assert c and c.deadline == due and said in c.deadline_quote
+
+
+@pytest.mark.parametrize("day, due", [((2026, 12, 26), None), ((2027, 1, 10), None), ((2027, 2, 2), date(2027, 1, 15)), ((2027, 6, 1), date(2027, 1, 15))])
+def test_school_year_period_that_crosses_new_year(as_of, day, due):
+    """「10月1日至1月15日」的年份已經推到隔年了，不能再加一年。"""
+    as_of(*day)
+    assert rules(SCHOOL, f"{SCHOOL}\n機械競賽 報名日期：10月1日至1月15日。").deadline == due
+
+
+@pytest.mark.parametrize("day, due", [((2027, 6, 10), None), ((2027, 7, 1), date(2027, 6, 30)), ((2027, 7, 31), date(2027, 6, 30))])
+def test_next_school_year_can_close_before_it_starts(as_of, day, due):
+    """「116 學年度」的競賽五月就公告，六月底截止：開學前的六月是今年，不是明年。"""
+    as_of(*day)
+    title = SCHOOL.replace("115", "116")
+    c = rules(title, f"{title}\n機械競賽 報名截止：6月30日，請把握時間。")
+    assert c.deadline == due and "6月30日" in c.deadline_quote
+
+
+@pytest.mark.parametrize("day, said, due", [
+    ((2026, 12, 26), "3月31日", None), ((2027, 1, 5), "3月31日", None), ((2027, 4, 2), "3月31日", date(2027, 3, 31)), ((2027, 1, 5), "10月15日", date(2026, 10, 15)),
+])
+def test_school_year_written_only_in_the_text(as_of, day, said, due):
+    """標題沒寫、內文第一行才寫「115 學年度」的，下學期的截止日也是隔年。"""
+    as_of(*day)
+    c = rules("全國高中職機械設計競賽", f"115學年度全國高中職機械設計競賽開始報名\n機械競賽 報名截止：{said}，請把握時間。")
+    assert c and c.deadline == due and said in c.deadline_quote
+
+
+def test_undated_school_year_contest_named_only_in_the_text_lasts_until_summer(as_of):
+    for day, kept in (((2027, 4, 1), True), ((2027, 7, 31), True), ((2027, 12, 1), False)):
+        as_of(*day)
+        assert bool(rules("全國高中職機械設計競賽", "115學年度全國高中職機械設計競賽\n機械競賽，歡迎報名，詳見附件簡章。")) is kept, day
+
+
+@pytest.mark.parametrize("title", ["2026 甲乙機械競賽", "甲乙機械競賽", "【公告】甲乙機械競賽"])
+def test_school_year_in_the_menu_is_about_something_else(as_of, title):
+    """學校網頁的選單常寫「115學年度碩士班招生」，和這場競賽是哪一年無關。"""
+    as_of(2026, 12, 26)
+    text = "115學年度碩士班招生\n機械競賽 報名截止：6月30日，請把握時間。\n參賽資格：115學年度在學學生"
+    assert rules(title, text).deadline == date(2026, 6, 30)
+
+
+@pytest.mark.parametrize("day", [(2026, 12, 26), (2027, 2, 2), (2027, 5, 2)])
+def test_final_next_spring_does_not_move_an_autumn_deadline(as_of, day):
+    """標題寫明 115 學年度，內文另寫 2027 年決賽：10月15日仍是 2026 年，已經截止。"""
+    as_of(*day)
+    assert rules(SCHOOL, f"{SCHOOL}\n機械競賽 報名截止：10月15日\n決賽：2027年4月10日").deadline == date(2026, 10, 15)
+
+
+@pytest.mark.parametrize("text, end", [
+    ("115學年度甲乙競賽", date(2027, 7, 31)), ("2026學年度甲乙競賽", date(2027, 7, 31)), ("2025-2026學年度甲乙競賽", date(2026, 7, 31)), ("2025–26 Academic Year Zorvex Contest", date(2026, 7, 31)),
+    ("2026/27學年甲乙競賽", date(2027, 7, 31)), ("Zorvex Contest, Academic Year 2026-27", date(2027, 7, 31)), ("114-115學年度甲乙競賽", date(2026, 12, 31)),
+    ("2026年114學年度甲乙競賽", date(2026, 12, 31)), ("2026 甲乙競賽", date(2026, 12, 31)), ("甲乙競賽", None),
+])
+def test_last_day_of_a_school_year(text, end):
+    assert last_day(text) == end
+
+
+@pytest.mark.parametrize("name, day, tab", [
+    ("2025-2026學年度第18屆甲乙智慧機器手競賽", (2027, 2, 2), "next"), ("2026年114學年度第18屆甲乙智慧機器手競賽", (2027, 2, 2), "next"),
+    ("115學年度第18屆甲乙智慧機器手競賽", (2027, 5, 2), "open"), ("115學年度第18屆甲乙智慧機器手競賽", (2027, 8, 1), "next"), ("2026 第18屆甲乙智慧機器手競賽", (2026, 12, 31), "open"),
+])
+def test_list_and_pages_agree_on_when_a_school_year_ends(as_of, tmp_path, name, day, tab):
+    """清單和讀網頁用同一套算法；「2025-2026 學年度」到 2026 年夏天，不會多留一年。"""
+    as_of(2026, 5, 1)
+    db = Database(tmp_path / "x.db")
+    db.save(rules(name, f"{name}\n機器人與自動化競賽，歡迎組隊報名，詳見附件簡章。"))
+    as_of(*day)
+    assert [len(db.query(status=t)) for t in ("open", "next")] == [tab == "open", tab == "next"]
+    db.close()
+
+
+# ---- 只有頁尾寫了去年 ----
+@pytest.mark.parametrize("day, due", [((2027, 1, 15), date(2026, 7, 31)), ((2027, 5, 20), None), ((2027, 6, 10), None), ((2027, 8, 5), date(2026, 7, 31))])
+def test_stale_footer_does_not_close_this_years_contest(as_of, day, due):
+    """頁尾的年份常常忘了改：五月看到「7月31日截止」可能是今年的，不確定就只留原文，不能當成已截止。"""
+    as_of(*day)
+    c = rules("第19屆甲乙智慧機器手競賽", "機器人競賽 報名截止：7月31日，請把握時間。\n© 2026 甲乙協會 版權所有")
+    assert c.deadline == due and "7月31日" in c.deadline_quote and not latest_year(c.name)
 
 
 # ---- 公告列表上的連結 ----

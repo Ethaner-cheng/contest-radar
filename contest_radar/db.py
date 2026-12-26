@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .dates import cut_by_rules, find_rounds, latest_year, published, reported, verify_quote
+from .dates import cut_by_rules, find_rounds, last_day, latest_year, published, reported, verify_quote
 from .domains import _PATTERNS, classify, ends_as_camp, has_contest_word, is_camp, is_corporate, is_news, off_field, own_post, without_topics
 from .models import Contest
 from .net import canonical
@@ -739,8 +739,11 @@ def succeeds(a, b) -> bool:
 
 # 最後一個已知的日子。沒有截止日但活動已結束，也算截止；什麼日期都沒有時看是哪一年的場次：
 # 「2026 某某競賽」過了 2026 年就是結束了，「115 學年度」會跨到隔年夏天。
-_LAST_DAY = ("COALESCE(deadline,event_end,event_start,CASE WHEN name LIKE '%學年%' OR name LIKE '%學期%' OR name LIKE '%academic year%'"
-             " THEN (year+1)||'-07-31' ELSE year||'-12-31' END)")
+_LAST_DAY = "COALESCE(deadline,event_end,event_start,last_day(name),year||'-12-31')"
+
+
+def _last_day(name: str) -> str | None:
+    return day.isoformat() if (day := last_day(name)) else None
 
 
 class Database:
@@ -749,6 +752,7 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.row_factory = sqlite3.Row
+        self._c.create_function("last_day", 1, _last_day, deterministic=True)
         self._lock = threading.RLock()
         with self._lock:
             self._c.execute("PRAGMA foreign_keys=ON")

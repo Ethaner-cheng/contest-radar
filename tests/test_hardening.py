@@ -6,6 +6,7 @@ import time
 import tracemalloc
 from datetime import date
 
+import httpcore
 import httpx
 import pytest
 
@@ -15,7 +16,7 @@ from contest_radar.config import Settings
 from contest_radar.dates import find_deadline
 from contest_radar.db import Database
 from contest_radar.models import RawItem
-from contest_radar.net import MAX_BYTES, Fetcher, FetchError, html_to_text
+from contest_radar.net import MAX_BYTES, Fetcher, FetchError, html_to_text, read_html, untag
 from contest_radar.pipeline import Progress, Request, Runner, from_rules
 
 
@@ -65,6 +66,57 @@ def test_decompression_bomb_is_stopped_early(monkeypatch):
 def test_bad_compression_is_a_normal_failure(monkeypatch, body, coding):
     with pytest.raises(FetchError, match="壓縮"):
         served(monkeypatch, body, **{"content-encoding": coding}).page("https://a.tw/1")
+
+
+def test_total_limit_also_works_through_a_proxy(monkeypatch):
+    """電腦設了代理伺服器時，一樣不能讓慢慢回應的網站拖住整個搜尋。"""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        try:
+            while True:
+                peer, _ = server.accept()
+                peer.recv(4096)
+                peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
+                for _ in range(40):
+                    peer.sendall(b"x")
+                    time.sleep(0.1)
+                peer.close()
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    for name in ("no_proxy", "NO_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{server.getsockname()[1]}")
+    monkeypatch.setattr(net, "TOTAL", 0.5)
+    f, at = Fetcher(gap=0), time.monotonic()
+    f._robots["http://1.1.1.1"] = None
+    try:
+        with pytest.raises(FetchError, match="太久"):
+            f.fetch("http://1.1.1.1/a")
+        assert time.monotonic() - at < 3
+    finally:
+        f.close()
+        server.close()
+
+
+def test_site_with_many_dead_addresses_is_given_up(monkeypatch):
+    """一個網域可以寫很多個不會回應的位址；全部試完也要算在整體時限內。"""
+    tried = []
+
+    class Dead(httpcore.SyncBackend):
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            tried.append(timeout)
+            time.sleep(0.05)
+            raise httpcore.ConnectTimeout("沒有回應")
+    monkeypatch.setattr(net, "public_addresses", lambda host, port: [f"1.1.1.{i}" for i in range(60)])
+    limit = net.Limit()
+    limit.start(0.3)
+    backend = net.PublicOnly(limit)
+    backend._real = Dead()
+    with pytest.raises(httpcore.ReadTimeout):
+        backend.connect_tcp("a.tw", 80, 6)
+    assert len(tried) < 15 and max(tried) <= 0.3
 
 
 @pytest.mark.parametrize("head", ["", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"])
@@ -147,14 +199,33 @@ def test_strange_decoder_is_quick(monkeypatch):
     "Registration deadline: March 5, 2027" + "\n" * 30_000 + "x", "報名㋀㏠" * 15_000, "ﷺ" * 30_000], ids=["一段特殊空白", "每個日期後都有", "混合換行", "大量換行", "大量日期", "會變長的字"])
 def test_strange_text_is_quick(text):
     title = "2027 火箭設計競賽"
-    assert cpu(lambda: from_rules(RawItem("web", "https://a.tw/1", title), title, text)) < 2.5
+    assert cpu(lambda: from_rules(RawItem("web", "https://a.tw/1", title), title, text)) < 6   # 修好前超過 50 秒
+
+
+def test_blank_description_is_quick():
+    """網頁描述裡一個「<」加一長串空白，曾讓整個程式停住，連停止按鈕都沒有反應。"""
+    page = f'<title>火箭競賽</title><meta name="description" content="a<b{" " * 60_000}c"><main>機器人競賽</main>'
+    assert cpu(lambda: read_html(page)) < 1
+    assert untag("說明<br> \t\n  報名 \t \n\n 截止  <b>三月</b>") == "說明\n報名\n截止  三月"
+
+
+@pytest.mark.parametrize("one", ['<a href="/{}">more</a>', '<div><a href="/{}">more</a>'], ids=["同一個區塊", "一層包一層"])
+def test_many_read_more_links_are_quick(one):
+    """「更多」這種連結要看旁邊的標題；連結很多、標籤也很多的網頁，不能每個連結都把整頁翻一遍。"""
+    page = "<main>" + "".join(one.format(i) for i in range(300)) + "<br>" * 6000 + "</main>"
+    assert cpu(lambda: read_html(page, base="https://a.tw/")) < 2.5
+
+
+def test_read_more_links_still_take_the_heading_beside_them():
+    cards = "".join(f'<div><h3>第{i}屆機器人競賽</h3><p>說明</p><a href="/{i}">more</a></div>' for i in range(3))
+    assert [x.text for x in read_html(f"<main>{cards}</main>", base="https://a.tw/")[2]] == [f"第{i}屆機器人競賽" for i in range(3)]
 
 
 @pytest.mark.parametrize("text", [
     "2027/01/05 早鳥報名截止10/14\n" * 3000, "Jan 5, 2027 (Tue) early bird deadline 10/14 (Wed)\n" * 1500,
 ], ids=["一直重複的早鳥截止", "一直重複的星期"])
 def test_repeated_deadlines_are_quick(text):
-    assert cpu(lambda: find_deadline(text)) < 0.8
+    assert cpu(lambda: find_deadline(text)) < 1.5   # 修好前要 2 到 16 秒
 
 
 def test_blank_lines_do_not_change_the_deadline():

@@ -11,7 +11,7 @@ from .config import REPO, ROOT, Settings
 
 KINDS = {"missing": "找不到某場競賽", "wrong": "競賽資料有誤", "bug": "工具出錯或卡住", "idea": "功能建議", "other": "使用心得"}
 REASONS = ("截止日不對", "其實已經結束", "不是競賽", "和另一筆重複", "領域分錯", "連結打不開", "其他")
-MAX_URL = 7500   # GitHub 對過長的網址會回錯誤
+MAX_URL = 4000   # 再長的話，還沒登入 GitHub 的人會遺失內容，甚至看到錯誤頁（2026-12-26 實測）
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 
 

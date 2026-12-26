@@ -599,16 +599,22 @@ def latest_year(text: str) -> int | None:
     return max(years) if years else None
 
 
-_SCHOOL = re.compile(r"(?<![\d/–—-])(20[12]\d|1[0-3]\d)\s*(?=學年)")
+_TWO_YEARS = r"(20[12]\d)\s*[-–—/~]\s*(?:20)?([1-4]\d)(?!\d)"
+_SCHOOL = re.compile(rf"(?<![\d/–—-])(?:{_TWO_YEARS}|(20[12]\d|1[0-3]\d))\s*學年|{_TWO_YEARS}\s*academic year|academic year\s*{_TWO_YEARS}", re.I)
 AFTER_NEW_YEAR = 90   # 年份過完後這幾天內還不算舊：下一屆多半還沒公布，頁尾的年份也常常還沒改
 
 
+def school_year(text: str) -> int | None:
+    """最新的學年度從哪一年的八月開始：「115 學年度」「2026 學年」「2026-27 academic year」都是 2026。"""
+    years = [_year(one) if one else int(a or c or e) for a, b, one, c, d, e, f in _SCHOOL.findall(normalize(text))
+             if one or int(b or d or f) == int(a or c or e) % 100 + 1]
+    return max(years, default=None)
+
+
 def last_day(text: str) -> date | None:
-    """提到的年份到哪一天才算過完：「2026」到年底，「115 學年度」到隔年 7 月底，和清單的算法一樣。"""
-    if not (year := latest_year(text)):
-        return None
-    school = any(_year(y) == year for y in _SCHOOL.findall(normalize(text)))
-    return date(year + 1, 7, 31) if school else date(year, 12, 31)
+    """提到的年份到哪一天才算過完：「2026」到年底，「115 學年度」到隔年 7 月底。清單也用這一套。"""
+    school, year = school_year(text), latest_year(_SCHOOL.sub(" ", normalize(text)))
+    return max(([date(school + 1, 7, 31)] if school else []) + ([date(year, 12, 31)] if year else []), default=None)
 
 
 def long_past(day: date) -> bool:

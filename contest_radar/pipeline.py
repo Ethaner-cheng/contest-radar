@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from . import ai
 from .config import Settings
-from .dates import Deadline, before_event, deadline_hint, find_deadline, find_event, find_rounds, last_day, latest_year, long_past, opening_day, published, reported, says_closed, says_paused, verify_quote
+from .dates import Deadline, before_event, deadline_hint, find_deadline, find_event, find_rounds, last_day, latest_year, long_past, opening_day, published, reported, says_closed, says_paused, school_year, verify_quote
 from .db import KEEP_CLOSED, KEEP_RECURRING, TOPICAL, Database, as_contest_name, clean_name, confirms_name, maybe_name, name_matches, name_stem, norm_name, topic_only
 from .domains import BY_KEY, RELATED, classify, default_queries, ends_as_camp, has_contest_word, host_request, is_camp, is_corporate, is_fair, is_news, is_org_home, is_supplied, looks_like_contest, looks_like_open_call, mentions_host, off_field, plain, recent_queries, wants_corporate
 from .lists import contest_links, is_index, is_list, is_listing, link_name, list_links, name_on_list, names_contest, names_one, with_org
@@ -266,11 +266,11 @@ def page_title(title: str, listed: str) -> str:
     return listed if listed and _VAGUE.match(title) and not _VAGUE.match(listed) else title
 
 
-def comes_soon(d: Deadline | None, today: date) -> bool:
-    """沒寫年份的日期，下一次遇到是不是就在兩個月內。"""
+def comes_soon(d: Deadline | None, today: date, days: int = 60) -> bool:
+    """沒寫年份的日期，下一次遇到是不是就在這幾天內。"""
     for year in (today.year, today.year + 1) if d else ():
         try:
-            if 0 <= (d.value.replace(year=year) - today).days <= 60:
+            if 0 <= (d.value.replace(year=year) - today).days <= days:
                 return True
         except ValueError:
             pass
@@ -289,21 +289,29 @@ class Reading(NamedTuple):
     ended: date | None   # 沒有日期，提到的年份也都過完好一陣子了：最後一年到哪一天
 
 
+_FOOTER = re.compile(r"(?:20\d\d\s*)?(?:©|\(c\)|copyright|版權所有|著作權)[^\n]{0,40}", re.I)
+
+
 def read_deadline(title: str, text: str, url: str) -> Reading:
     """只用規則從網頁讀出截止日；沒寫年份、無法確定時只留原文片段。"""
-    today, since = date.today(), published(text, url, title)
-    newest = latest_year(f"{title} {text[:3000]}")
-    ends = last_day(title) if latest_year(title) == newest else date(newest, 12, 31) if newest else None
-    year = newest if newest == today.year - 1 else today.year  # 去年的頁面，沒寫年份的日期就是去年的
+    today, since, head = date.today(), published(text, url, title), text[:3000]
+    named, newest, said = latest_year(title), latest_year(f"{title} {head}"), title
+    if not named and len(key := re.escape(clean_name(title)[:12])) >= 4:  # 標題沒寫的，看內文緊接在名稱前面的：「115 學年度全國某某競賽」；選單的「115 學年度招生」不算
+        said = " ".join(re.findall(rf"[^\n]{{0,16}}{key}", head))
+    ends = last_day(said) if latest_year(said) == newest else date(newest, 12, 31) if newest else None
+    school = school_year(said)
+    year = school or (newest if newest == today.year - 1 else today.year)  # 去年的頁面，沒寫年份的日期就是去年的
     d = find_deadline(text, since=since)
     guess = find_deadline(text, default_year=year) if d is None else None
-    if guess and ends and ends.month == 7 and guess.value.month < 8:  # 「115 學年度」的 1 到 7 月是 2027 年
-        guess = find_deadline(text, default_year=ends.year)
+    if guess and school and guess.value < date(school, 8, 1) <= today:  # 「115 學年度」的 1 到 7 月是 2027 年；開學前就公告的才是 2026 年
+        guess = find_deadline(text, default_year=school + 1)
     if guess and (sure := before_event(text, guess.value.month, guess.value.day)):
         d, guess = replace(guess, value=sure), None
     # 年底看到「報名至1月15日止」，多半是隔年 1 月；不確定就只提示原文，不當成已截止。
-    soon = comes_soon(guess, today)
-    if guess and newest == year and guess.value < today and not soon:
+    # 去年的年份只出現在頁尾時更難確定，很多網站忘了改。標題寫明學年度的就不必猜。
+    stale = newest == today.year - 1 and latest_year(f"{title} {_FOOTER.sub(' ', head)}") != newest
+    soon = not (named and school) and comes_soon(guess, today, 120 if stale else 60)
+    if guess and (school or newest == year) and guess.value < today and not soon:
         d = guess  # 「2026 某某競賽 7/31 截止」沒寫是哪一年，但 2026 年的這一天已過
     if d and left_over(d, url, newest):
         d = None
