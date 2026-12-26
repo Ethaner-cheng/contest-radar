@@ -116,7 +116,7 @@ def test_site_with_many_dead_addresses_is_given_up(monkeypatch):
     backend._real = Dead()
     with pytest.raises(httpcore.ReadTimeout):
         backend.connect_tcp("a.tw", 80, 6)
-    assert len(tried) < 15 and max(tried) <= 0.3
+    assert len(tried) < 15 and max(tried) < 0.31  # 兩個時刻相減有極小的誤差，不能剛好用 0.3
 
 
 @pytest.mark.parametrize("head", ["", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"])
