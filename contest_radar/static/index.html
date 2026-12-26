@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>競賽雷達</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<a class="skip" href="#results">跳到競賽清單</a>
+<div class="shell">
+  <aside class="brief">
+    <h1>競賽雷達</h1>
+    <form id="search">
+      <label class="field-label" for="text">想找什麼競賽？</label>
+      <textarea id="text" maxlength="300" rows="3" placeholder="例如：大學生可以參加的衛星或火箭競賽"></textarea>
+
+      <fieldset>
+        <legend>領域</legend>
+        <div class="chips" id="domains"></div>
+        <p class="hint">不選就由需求判斷；兩者都空白會搜尋全部領域。</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>地區</legend>
+        <div class="segmented" id="region">
+          <label><input type="radio" name="region" value="all" checked><span>不限</span></label>
+          <label><input type="radio" name="region" value="tw"><span>台灣</span></label>
+          <label><input type="radio" name="region" value="intl"><span>國際</span></label>
+        </div>
+      </fieldset>
+
+      <details class="sources">
+        <summary>來源 <span id="source-count"></span></summary>
+        <div id="sources"></div>
+      </details>
+
+      <label class="check"><input type="checkbox" id="use-ai" checked><span>用 AI 整理內容<small id="ai-status"></small></span></label>
+
+      <button class="primary" type="submit" id="go" disabled>搜尋競賽</button>
+      <button class="secondary" type="button" id="stop" hidden>停止搜尋</button>
+      <p class="error" id="form-error" role="alert"></p>
+    </form>
+    <section class="daily" aria-label="每日自動更新">
+      <label class="check"><input type="checkbox" id="daily-on" disabled><span>每日自動更新<small>每天搜尋一次全部領域。這個程式要開著；錯過時間，下次開啟時會補上。</small></span></label>
+      <div class="daily-more" id="daily-more" hidden>
+        <label class="daily-time"><span>更新時間</span><input type="time" id="daily-time"></label>
+        <label class="check" id="daily-ai-row" hidden><input type="checkbox" id="daily-ai"><span>更新時使用 Claude<small>依用量計費。不勾選就只用規則整理。</small></span></label>
+      </div>
+      <p class="hint" id="daily-status" role="status"></p>
+      <button class="link" type="button" id="daily-show" hidden>查看新發現的競賽</button>
+      <button class="link" type="button" id="daily-stop" hidden>停止這次更新</button>
+      <p class="error" id="daily-error" role="alert"></p>
+    </section>
+    <button class="secondary feedback-open" type="button" id="fb-open">使用回饋</button>
+  </aside>
+
+  <main id="results" tabindex="-1">
+    <section class="progress" id="progress" hidden aria-label="搜尋進度">
+      <div class="progress-head"><strong id="phase" role="status"></strong><span id="phase-count"></span></div>
+      <progress id="bar" max="1" value="0" aria-label="目前階段進度"></progress>
+      <ul id="source-states"></ul>
+      <div id="warnings"></div>
+    </section>
+
+    <section class="window" aria-labelledby="window-title">
+      <div class="window-head"><h2 id="window-title">未來 120 天截止日</h2><p id="window-note"></p></div>
+      <div class="axis" id="axis"></div>
+    </section>
+
+    <div class="toolbar">
+      <label><span>範圍</span><select id="f-run"><option value="">全部紀錄</option></select></label>
+      <label><span>狀態</span><select id="f-status">
+        <option value="open">可報名或未確認</option><option value="soon">14 天內截止</option>
+        <option value="next">已截止，可等下一屆</option>
+        <option value="closed">已截止</option><option value="all">全部</option></select></label>
+      <label><span>領域</span><select id="f-domain"><option value="">全部</option></select></label>
+      <label><span>地區</span><select id="f-region">
+        <option value="">全部</option><option value="tw">台灣</option><option value="intl">國際</option></select></label>
+      <label><span>來源</span><select id="f-source"><option value="">全部</option></select></label>
+      <label><span>排序</span><select id="f-sort">
+        <option value="deadline">截止日</option><option value="match">符合程度</option><option value="new">最近發現</option></select></label>
+      <label class="grow"><span>篩選文字</span><input id="f-q" type="search" maxlength="100" placeholder="名稱、主辦、地點"></label>
+      <label class="check"><input type="checkbox" id="f-star"><span>只看收藏</span></label>
+      <label class="check"><input type="checkbox" id="f-hidden"><span>看已隱藏</span></label>
+      <a class="secondary" id="export" href="/api/export.csv" download>匯出 CSV</a>
+    </div>
+
+    <p class="count" id="count" role="status"></p>
+    <button class="next-hint" id="next-hint" type="button" hidden></button>
+    <ol class="list" id="list"></ol>
+    <div class="empty" id="empty" hidden></div>
+  </main>
+</div>
+<dialog id="fb" aria-labelledby="fb-title">
+  <form id="fb-form">
+    <h2 id="fb-title">使用回饋</h2>
+    <p class="org" id="fb-contest" hidden></p>
+    <label id="fb-kind-row"><span class="field-label">想回饋什麼？</span><select id="fb-kind"></select></label>
+    <label id="fb-reason-row" hidden><span class="field-label">哪裡有誤？</span><select id="fb-reason"></select></label>
+    <label><span class="field-label" id="fb-text-label">內容</span><textarea id="fb-text" rows="4" maxlength="500"></textarea></label>
+    <label class="check"><input type="checkbox" id="fb-attach" checked><span>附上版本與搜尋條件<small>方便找出原因。下一步會讓你看到完整內容。</small></span></label>
+    <p class="error" id="fb-error" role="alert"></p>
+    <div class="buttons"><button class="primary" type="submit" id="fb-save">儲存回饋</button><button class="secondary" type="button" data-close>取消</button></div>
+    <p class="hint" id="fb-past" hidden>這台電腦已存 <span id="fb-count"></span> 筆回饋，可以<a href="/api/feedback.csv" download>匯出 CSV</a>。</p>
+  </form>
+  <div id="fb-done" hidden>
+    <h2 tabindex="-1" id="fb-done-title">已存在這台電腦</h2>
+    <p id="fb-next"></p>
+    <label><span class="field-label">回饋內容</span><textarea id="fb-body" rows="9" readonly></textarea></label>
+    <div class="buttons"><a class="primary" id="fb-issue" target="_blank" rel="noopener noreferrer">到 GitHub 送出</a><button class="secondary" type="button" id="fb-copy">複製內容</button><button class="secondary" type="button" data-close>關閉</button></div>
+    <p class="hint" id="fb-copied" role="status"></p>
+  </div>
+</dialog>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

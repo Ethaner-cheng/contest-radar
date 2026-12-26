@@ -1,0 +1,21 @@
+name: 找不到某場競賽
+description: 工具漏掉了應該找得到的競賽
+title: "[找不到某場競賽] "
+body:
+  - type: input
+    id: name
+    attributes:
+      label: 競賽名稱
+      placeholder: 例如：第 28 屆某某盃機器人競賽
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: 競賽網址
+      description: 官網或公告頁都可以。有網址才找得出漏掉的原因。
+  - type: textarea
+    id: search
+    attributes:
+      label: 你怎麼搜尋的
+      placeholder: 輸入的文字、點選的領域、搜尋時出現的提醒

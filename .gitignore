@@ -1,0 +1,21 @@
+# 金鑰與個人資料，不可上傳
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# 執行時產生
+.venv/
+__pycache__/
+.pytest_cache/
+dist/
+*.egg-info/
+
+# 個人工具設定
+.claude/
+.vscode/
+.idea/
+.DS_Store

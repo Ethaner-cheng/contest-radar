@@ -1,0 +1,42 @@
+[project]
+name = "contest-radar"
+dynamic = ["version"]
+description = "搜尋太空、航太、程式、機電與工程競賽的 AI 工具"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+  "anthropic>=2.24",
+  "beautifulsoup4>=4.12",
+  "ddgs>=9.16",
+  "fastapi>=0.115",
+  "httpcore>=1.0",
+  "httpx>=0.28",
+  "pydantic>=2.9",
+  "python-dotenv>=1.0",
+  "tzdata>=2026.6",
+  "uvicorn>=0.32",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "pytest>=8",
+]
+
+[project.scripts]
+contest-radar = "contest_radar.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "contest_radar/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["contest_radar"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

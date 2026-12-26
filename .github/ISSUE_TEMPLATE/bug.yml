@@ -1,0 +1,22 @@
+name: 工具出錯或資料有誤
+description: 無法啟動、搜尋失敗、截止日不對、不是競賽卻列出來
+title: "[工具出錯] "
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生了什麼事
+      description: 資料有誤時，請寫競賽名稱、工具顯示的內容，以及官網寫的內容。
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 終端機訊息
+      description: 請先確認裡面沒有金鑰或個人資料。
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: 系統與版本
+      placeholder: Windows 11，競賽雷達 0.2.0
