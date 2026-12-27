@@ -145,8 +145,10 @@ class OllamaEngine:
 
 def _pick_ollama(cfg: Settings) -> str | None:
     """選模型：有指定就用指定的；否則挑能放進一般顯示卡的最大對話模型。"""
+    here = _here(cfg.ollama_url)
     try:
-        r = httpx.get(f"{cfg.ollama_url}/api/tags", timeout=3, trust_env=not _here(cfg.ollama_url))
+        # 每次打開網頁都在等這個檢查。這台電腦上的程式有開就立刻接通，沒開時 Windows 卻要試兩秒才放棄
+        r = httpx.get(f"{cfg.ollama_url}/api/tags", timeout=httpx.Timeout(3, connect=0.3 if here else 3), trust_env=not here)
         models = r.json().get("models") or []
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return None

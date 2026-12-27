@@ -402,3 +402,16 @@ def test_search_that_cannot_start_does_not_block_the_next_one(tmp_path, monkeypa
 def test_last_day_to_register(text, want):
     got = find_deadline(text)
     assert (got and got.value) == want
+
+
+@pytest.mark.parametrize("url, wait", [("http://127.0.0.1:11434", 0.5), ("http://localhost:11434", 0.5), ("http://192.168.1.5:11434", 3)])
+def test_page_does_not_wait_for_a_local_ai_that_is_not_installed(monkeypatch, url, wait):
+    """Windows 要試兩秒才放棄沒人用的連接埠，而整個畫面都在等這個檢查。接通之後，回答可以慢一點。"""
+    seen = []
+
+    def get(address, timeout, trust_env):
+        seen.append(httpx.Timeout(timeout))
+        raise httpx.ConnectTimeout("沒有人接")
+    monkeypatch.setattr(ai.httpx, "get", get)
+    assert ai._pick_ollama(Settings(ollama_url=url)) is None
+    assert seen[0].connect <= wait and seen[0].read == 3
