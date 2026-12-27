@@ -1,8 +1,11 @@
+from argparse import Namespace
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from contest_radar import cli
 from contest_radar.app import _cell, create_app, make_ics
 from contest_radar.config import Settings
 from contest_radar.db import Database
@@ -72,3 +75,29 @@ def test_ics_escapes_and_folds():
     out = make_ics({"deadline": "2027-01-15", "name": "甲,乙;丙" * 12, "summary": "a\r\nBEGIN:VEVENT", "url": "https://a.tw"})
     assert "\\," in out and out.count("\r\nBEGIN:VEVENT") == 1
     assert all(len(line.encode()) <= 75 for line in out.split("\r\n"))
+
+
+# ---- 啟動 ----
+def test_browser_opens_only_after_the_list_is_ready(monkeypatch):
+    """更新程式後第一次開啟，清單要重新整理一陣子；先開瀏覽器的話，畫面會是「無法連上這個網站」。"""
+    order = []
+    monkeypatch.setattr(cli, "busy", lambda port: False)
+    monkeypatch.setattr("contest_radar.app.create_app", lambda cfg: order.append("清單"))
+    monkeypatch.setattr(cli.threading, "Timer", lambda wait, go, args: SimpleNamespace(start=lambda: go(*args)))
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: order.append("瀏覽器"))
+    monkeypatch.setattr("uvicorn.run", lambda *a, **k: order.append("伺服器"))
+    assert cli._serve(Namespace(port=8765, no_browser=False)) == 0
+    assert order == ["清單", "瀏覽器", "伺服器"]
+
+
+def test_says_so_while_the_list_is_being_rebuilt(tmp_path, capsys):
+    def reopen():
+        Database(tmp_path / "x.db").close()
+        return capsys.readouterr().out
+    assert reopen() == ""   # 全新的清單沒有東西要整理
+    db = Database(tmp_path / "x.db")
+    db.save(Contest("甲盃機器人競賽", "https://a.tw/1", "web", ["robotics"]))
+    db._c.execute("PRAGMA user_version=1")
+    db._c.commit()
+    db.close()
+    assert "重新整理" in reopen() and reopen() == ""

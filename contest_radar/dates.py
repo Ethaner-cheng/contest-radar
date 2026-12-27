@@ -24,7 +24,7 @@ _DATE = re.compile(
     r"|(?<!\d)(?P<m4>1[0-2]|0?[1-9])\s*月\s*(?P<d4>3[01]|[12]\d|0?[1-9])(?:\s*日|(?=\s*[-–~至]\s*\d{1,2}\s*日))"
     r"|(?<![\d/.\-])(?P<m5>1[0-2]|0?[1-9])/(?P<d5>3[01]|[12]\d|0?[1-9])(?![\d/])",
     re.I)
-_YEAR = re.compile(r"(?<!\d)(20[12]\d)(?!\d)|(?<!\d)(1[0-3]\d)\s*(?:年|學年)")
+_YEAR = re.compile(r"(?<!\d)(20[12]\d)(?!\d)|(?<!\d)(1[0-3]\d)\s*(?:年|學年|-\s*[12]\s*學期)")
 _SCHOOL_YEAR = re.compile(r"(?<!\d)20([12]\d)\s*[-–—/]\s*([1-4]\d)(?![\d/.]|-\d)|(?<![A-Za-z])CY([12]\d)(?!\d)")  # 「2026–27」「CY27」
 
 # (樣式, 權重)。權重越高越像「報名截止」。
@@ -187,7 +187,10 @@ _NOT_A_STAGE = re.compile(r"公告|發[布佈]|報名")
 _STAGE_AFTER = re.compile(r"決賽|複賽|頒獎|上傳|繳交|提交|\bfinals?\b", re.I)
 
 
-def _carry_year(text: str, anchor: Found | None, pos: int, month: int, day: int) -> int | None:
+_KICKOFF = re.compile(r"開始|開放|啟動|受理|起跑")
+
+
+def _carry_year(text: str, anchor: Found | None, pos: int, month: int, day: int, span: tuple[date, date] | None = None) -> int | None:
     if anchor is None or pos - anchor.end > 200:
         return None
     later = (month, day) > (anchor.value.month, anchor.value.day)
@@ -201,10 +204,14 @@ def _carry_year(text: str, anchor: Found | None, pos: int, month: int, day: int)
     # 活動日之後才截止不合理，多半是前一年，無法確定就不猜。
     if later and event:
         return None
-    # 「說明會 2026年12月20日，報名至1月15日止」是隔年的 1 月。
-    if not later and (not event or re.search(r"說明會|公告|發[布佈]|報名", label)) and (anchor.value.month - month) * 30 + anchor.value.day - day > 183:
-        return anchor.value.year + 1
-    return anchor.value.year
+    # 「說明會 2026年12月20日，報名至1月15日止」是隔年的 1 月。開始報名、說明會之後才會截止；名稱寫明是哪一屆的，也不會在那一屆之前。
+    year, gap = anchor.value.year, (anchor.value.month - month) * 30 + anchor.value.day - day
+    if not later and (not event or re.search(r"說明會|公告|發[布佈]|報名", label)):
+        begins = _KICKOFF.search(label) or re.match(r"\s*(?:\([^)]{1,3}\))?\s*(?:起|開始|開放)", text[anchor.end:anchor.end + 12])
+        early = span and (year, month, day) < span[0].timetuple()[:3] and span[0] <= anchor.value
+        if gap > (45 if begins else 60 if "說明會" in label or early else 183) and not (span and (year + 1, month, day) > span[1].timetuple()[:3]):
+            return year + 1
+    return year
 
 
 _POSTED = re.compile(r"(?:發[布佈]|公告|張貼|刊登|上稿|posted|published)\s*(?:日期|時間|日|on|date)?\s*[:：]?\s*$", re.I)
@@ -328,12 +335,17 @@ def _written(text: str) -> tuple[tuple[re.Match[str], int | None, int, int, int 
     return tuple(rows)
 
 
-def find_dates(text: str, default_year: int | None = None, since: date | None = None) -> list[Found]:
+def undate(text: str) -> str:
+    """拿掉完整或只寫月日的日期。「2026-12-20 某某競賽開始報名」的 2026 是消息的日期，不是競賽的年份。"""
+    return _DATE.sub("|", text)
+
+
+def find_dates(text: str, default_year: int | None = None, since: date | None = None, span: tuple[date, date] | None = None) -> list[Found]:
     """找出所有日期。
 
     沒寫年份時，只沿用前文 200 字內「完整日期」的年份。競賽名稱裡的年份不算數：
     「2027 某某競賽 報名11月13日截止」通常指 2026 年 11 月。
-    仍無法判斷時使用 default_year，沒有給就略過。
+    仍無法判斷時使用 default_year，沒有給就略過。span 是名稱寫明的那一屆落在哪段期間（見 edition）。
     """
     out: list[Found] = []
     unsaid: list[tuple[int, int, int, int]] = []  # (月, 日, 起, 迄)：看不出是哪一年
@@ -342,7 +354,14 @@ def find_dates(text: str, default_year: int | None = None, since: date | None = 
         sure = bool(y)
         if since and anchor and _RANGE.fullmatch(text[anchor.end:m.start()]):  # 「115年4月15日至6月5日」是同一段期間
             y = y or anchor.value.year
-        y = y or by_week or (_year_after(since, mo, d) if since else _carry_year(text, anchor, m.start(), mo, d) or default_year)
+        y = y or by_week
+        if not y and since:
+            y = _year_after(since, mo, d)
+            if span and (y, mo, d) > max(span[1], since + timedelta(days=240)).timetuple()[:3]:  # 十二月才發布、寫「10月15日截止」：是兩個月前，不是下一屆的十月
+                y -= 1
+        elif not y and not (y := _carry_year(text, anchor, m.start(), mo, d, span)) and default_year:
+            # 「115 學年度」的 1 到 7 月是 2027 年；開學前就公告的才是 2026 年
+            y = default_year + bool(span and (default_year, mo, d) < span[0].timetuple()[:3] and span[0] <= date.today())
         if not y:
             unsaid.append((mo, d, m.start(), m.end()))
             continue
@@ -425,10 +444,10 @@ def _range_end(text: str, dates: list[Found], i: int) -> Found:
     return dates[i]
 
 
-def find_deadline(text: str, default_year: int | None = None, since: date | None = None) -> Deadline | None:
+def find_deadline(text: str, default_year: int | None = None, since: date | None = None, span: tuple[date, date] | None = None) -> Deadline | None:
     """找最像報名截止日的日期，連同原文片段。"""
     text = main_part(normalize(text))
-    dates = find_dates(text, default_year, since)
+    dates = find_dates(text, default_year, since, span)
     # 「報名時間: 2026-08-29 ~ 2026-08-29」起訖相同，多半是平台自動帶入的張貼日。
     same = {i for i, (a, b) in enumerate(zip(dates, dates[1:])) if a.value == b.value and re.fullmatch(r"\s*[~～-]\s*", text[a.end:b.start])}
     dates = [f for i, f in enumerate(dates) if i not in same and i - 1 not in same]
@@ -600,14 +619,16 @@ def latest_year(text: str) -> int | None:
 
 
 _TWO_YEARS = r"(20[12]\d)\s*[-–—/~]\s*(?:20)?([1-4]\d)(?!\d)"
-_SCHOOL = re.compile(rf"(?<![\d/–—-])(?:{_TWO_YEARS}|(20[12]\d|1[0-3]\d))\s*學年|{_TWO_YEARS}\s*academic year|academic year\s*{_TWO_YEARS}", re.I)
+# 「115 學年度」「115 年度第 2 學期」「115-2 學期」；前面可以是「某某大學-」，但「114-115 學年度」的 115 不能單獨看
+_SCHOOL = re.compile(rf"(?<!\d)(?<!\d[/–—-])(?:{_TWO_YEARS}\s*學年|(20[12]\d|1[0-3]\d)\s*(?:學年|(?:年度?)?\s*第?\s*[一二12上下]\s*學期|-\s*[12]\s*學期))"
+                     rf"|{_TWO_YEARS}\s*(?:academic|school) year|(?:academic|school) year\s*{_TWO_YEARS}|(?<![\d/–—-])(20[12]\d)\s*(?:academic|school) year", re.I)
 AFTER_NEW_YEAR = 90   # 年份過完後這幾天內還不算舊：下一屆多半還沒公布，頁尾的年份也常常還沒改
 
 
 def school_year(text: str) -> int | None:
     """最新的學年度從哪一年的八月開始：「115 學年度」「2026 學年」「2026-27 academic year」都是 2026。"""
-    years = [_year(one) if one else int(a or c or e) for a, b, one, c, d, e, f in _SCHOOL.findall(normalize(text))
-             if one or int(b or d or f) == int(a or c or e) % 100 + 1]
+    years = [_year(one or g) if one or g else int(a or c or e) for a, b, one, c, d, e, f, g in _SCHOOL.findall(normalize(text))
+             if one or g or int(b or d or f) == int(a or c or e) % 100 + 1]
     return max(years, default=None)
 
 
@@ -617,26 +638,33 @@ def last_day(text: str) -> date | None:
     return max(([date(school + 1, 7, 31)] if school else []) + ([date(year, 12, 31)] if year else []), default=None)
 
 
+def edition(name: str) -> tuple[date, date] | None:
+    """名稱寫明是哪一屆時，那一屆的日期會落在哪段期間：「115 學年度」是 2026 年 8 月到隔年 7 月；「2026」最早從前一年 8 月，最晚到隔年 3 月。"""
+    if school := school_year(name):
+        return date(school, 8, 1), date(school + 1, 7, 31)
+    return (date(year - 1, 8, 1), date(year + 1, 3, 31)) if (year := latest_year(name)) else None
+
+
 def long_past(day: date) -> bool:
     """那一年不只過完，而且過完好一陣子了。一月一日一到，去年底的頁面不會突然變舊。"""
     return (date.today() - day).days > AFTER_NEW_YEAR
 
 
 _CATEGORY = re.compile(r"[^\s\n。;；:：,，•●▍■◆※【】\[\]!！?？~～]{1,16}(?:組(?!隊)|類)別?")
-_BATCH = re.compile(r"最終(?=報名|截止|收件)|第\s*[一二三四五六\d]\s*梯次?|早鳥|晚鳥|一般(?=報名)|early[- ]bird|(?:regular|late|standard)(?= (?:registration|deadline|submission|entry|application))", re.I)
+_BATCH = re.compile(r"最終(?=報名|截止|收件)|第\s*[一二三四五六\d]\s*(?:梯次?|波|期|輪|次(?=報名|徵件|收件))|第\s*[一二12]\s*學期|[上下]學期|早鳥|晚鳥|一般(?=報名)|early[- ]bird|(?:regular|late|standard)(?= (?:registration|deadline|submission|entry|application))", re.I)
 _CLOSE_WORD = re.compile(r"報名|徵件|收件|繳件|投稿|送件|截止|初賽")
 _CATEGORY_HEAD = re.compile(r"^(?:\(?\d+[.)、]|[-‧・*]|各|本|報名|徵件|以及|及|與|和|、)+")
 
 
-def find_rounds(text: str, default_year: int | None = None, since: date | None = None) -> list[tuple[date, str]]:
+def find_rounds(text: str, default_year: int | None = None, since: date | None = None, span: tuple[date, date] | None = None) -> list[tuple[date, str]]:
     """各組截止日不同時，回傳 [(截止日, 組別)]，由早到晚；只有一個截止日就回傳空清單。
 
     「數位應用類、工業設計類：12月31日；品牌形象類：2月16日」只取其中一個日期，會讓另一組的人錯過報名。
     """
     text = main_part(normalize(text))
-    dates = find_dates(text, default_year, since)
+    dates = find_dates(text, default_year, since, span)
     rounds: dict[date, dict[str, None]] = {}
-    used = -1
+    used, batches = -1, True
     for i, f in enumerate(dates):
         if f.start < used:
             continue
@@ -647,6 +675,7 @@ def find_rounds(text: str, default_year: int | None = None, since: date | None =
         lead = re.sub(r"\s*\([^)]*\)", "", re.split(r"[\n。;；•●]", text[begin:f.start])[-1])
         names = [_CATEGORY_HEAD.sub("", n) for c in _CATEGORY.findall(lead) for n in re.split(r"[、,，/及與和]", c)]
         names = [n for n in names if len(n) >= 2 and re.search(r"(?<!分)(?:組|類)$", n)]
+        grouped = bool(names)
         if not names and _ENTRY.search(lead):  # 「第一梯次報名截止」「早鳥報名截止」：第一批截止後仍可報名
             names = [m[0] for m in _BATCH.finditer(lead)]
         if not names or _LATER_STAGE.search(re.sub(r"初賽", "", lead)):
@@ -660,7 +689,8 @@ def find_rounds(text: str, default_year: int | None = None, since: date | None =
             near = bool(words) and (not later or max(later) < max(words)) and not _FULL.search(head[max(words):])
         if near:
             rounds.setdefault(end.value, {}).update(dict.fromkeys(names))
-    if len(rounds) < 2 or (max(rounds) - min(rounds)).days > 180:
+            batches = batches and not grouped
+    if len(rounds) < 2 or (max(rounds) - min(rounds)).days > (300 if batches else 180):  # 相隔快一年的是不同屆
         return []
     labels = ["、".join(v) for v in rounds.values()]
     if len(set(labels)) < len(labels):
@@ -699,10 +729,10 @@ def before_event(text: str, month: int, day: int) -> date | None:
         return None
 
 
-def find_event(text: str, year: int | None = None) -> tuple[date, date] | None:
+def find_event(text: str, year: int | None = None, span: tuple[date, date] | None = None) -> tuple[date, date] | None:
     """活動本身的日期，例如「將於 11 月 14-15 日登場」。頒獎、說明會等附帶活動不算。"""
     text = main_part(normalize(text))
-    dates = find_dates(text, year)
+    dates = find_dates(text, year, span=span)
     finals = None
     for i, f in enumerate(dates):
         first, begin = f.value, f.start

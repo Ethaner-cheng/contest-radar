@@ -8,7 +8,6 @@ import threading
 import time
 import zlib
 from collections.abc import Iterable, Iterator
-from itertools import islice
 from typing import NamedTuple
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies
@@ -16,7 +15,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpcore
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
 from . import __version__
 
@@ -24,7 +23,8 @@ AGENT = "ContestRadar"
 UA = f"Mozilla/5.0 (compatible; {AGENT}/{__version__}; personal contest search)"
 MAX_BYTES = 6_000_000
 MAX_TAGS = 100_000      # 一般網頁多半不到兩萬個標籤
-TOTAL = 40              # 讀一頁最多花幾秒
+MAX_DEPTH = 512         # 標籤一層包一層，瀏覽器也只認到 512 層
+TOTAL = 40              # 讀一頁最多花幾秒，包含重新導向與讀 robots.txt
 _IPV6_PUBLIC = ipaddress.ip_network("2000::/3")
 _TRACKING = re.compile(r"^(?:utm_.*|fbclid|gclid|xmt|igsh|si|ref|ref_src|ref_medium|ref_feature|ref_content)$", re.I)
 
@@ -107,8 +107,11 @@ class Limit(threading.local):
     def start(self, seconds: float) -> None:
         self.at = time.monotonic() + seconds
 
+    def left(self) -> float:
+        return self.at - time.monotonic()
+
     def cap(self, timeout: float | None) -> float | None:
-        left = self.at - time.monotonic()
+        left = self.left()
         if left <= 0:
             raise httpcore.ReadTimeout("超過整體時限")
         return timeout if left == float("inf") else min(timeout or left, left)
@@ -217,7 +220,8 @@ class Fetcher:
             now = time.monotonic()
             at = max(now, self._next.get(host, 0))
             self._next[host] = at + self._gap
-        time.sleep(max(0, at - now))
+        time.sleep(at - now)
+        self._limit.at += at - now  # 我們自己排隊的時間，不算在對方頭上
 
     def _get(self, url: str, obey_robots: bool) -> tuple[bytes, str, str]:
         for _ in range(6):
@@ -227,7 +231,6 @@ class Fetcher:
                 rules = self._robots.get(f"{p.scheme}://{p.netloc}")
                 raise FetchError("暫時讀不到網站的 robots.txt，先不讀取" if rules and rules.disallow_all else "網站的 robots.txt 不允許讀取")
             self._wait(urlsplit(url).netloc)
-            self._limit.start(TOTAL)
             with self._client.stream("GET", url) as r:
                 # 檢查網域和真正連線之間，對方可能把網域改指到內網，所以再看一次實際連到的位址。
                 peer = (s := r.extensions.get("network_stream")) and s.get_extra_info("server_addr")
@@ -249,7 +252,7 @@ class Fetcher:
 
     def _rules(self, root: str) -> RobotFileParser | None:
         """網站的 robots.txt；None 代表沒有限制。"""
-        parser = RobotFileParser()
+        parser, fair = RobotFileParser(), self._limit.left() > TOTAL / 2
         for _ in range(2):  # 偶爾一次逾時，不該讓整個來源在這次搜尋消失
             try:
                 body, ctype, _url = self._get(root + "/robots.txt", obey_robots=False)
@@ -261,6 +264,8 @@ class Fetcher:
                 # RFC 9309：沒有這個檔案（4xx）代表沒有限制；伺服器出錯、要求放慢（429）或連不上時不知道規則，先不讀。
                 if isinstance(e, FetchError) and (e.status or 0) < 500 and e.status != 429:
                     return None
+                if isinstance(e, httpx.TimeoutException) and not fair:  # 時間是前面轉過來的網站用掉的，只放棄這一頁，不記成這個網站不准讀
+                    raise
         parser.disallow_all = True
         return parser
 
@@ -274,6 +279,7 @@ class Fetcher:
 
     def fetch(self, url: str) -> tuple[bytes, str, str]:
         """回傳 (內容, content-type, 最終網址)。"""
+        self._limit.start(TOTAL)
         try:
             return self._get(url, obey_robots=True)
         except httpx.TimeoutException as e:
@@ -333,40 +339,77 @@ def decode(body: bytes, header: str = "") -> str:
 # 這些連結文字看不出連到什麼，要看旁邊的標題
 _READ_MORE = re.compile(r"\W*(?:(?:read|learn|see|view|find out|get|show|discover|explore)\b.{0,30}|more|details?|here|click here|apply(?: now)?|register(?: now)?|website|"
                         r"(?:查看|了解|觀看|閱讀)?(?:更多|詳情|詳細|全文|內容|內文).{0,4}|點我.{0,4}|前往.{0,6}|(?:立即|我要)?報名|連結|官網|網站)\W*", re.I)
-_HEADING = re.compile(r"^h[1-6]$")
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_CHROME = {"nav", "footer", "aside", "header"}
+# 不是內文。沒有 form：許多學校與政府網站（ASP.NET）把整頁包在 form 裡
+_NOT_TEXT = {"script", "style", "noscript", "nav", "footer", "aside", "svg", "iframe", "template", "select", "button", "input", "textarea", "datalist"}
 MAX_LINKS = 800
 
 
-def links_of(soup: BeautifulSoup, base: str) -> list[Link]:
-    """頁面上連到其他網頁的連結。同一個網址只留一個：內文裡的優先，其次是先出現的。"""
-    out: dict[str, Link] = {}
-    beside: dict[int, list] = {}
+class Page(BeautifulSoup):
+    """標籤一直沒關閉時，先關掉最裡面的。不然包了幾萬層，每讀一個連結都要從頭走到底。"""
+
+    def handle_starttag(self, name, *a, **k):
+        if len(self.tagStack) > MAX_DEPTH:
+            self.endData()
+            self.popTag()
+        return super().handle_starttag(name, *a, **k)
+
+
+def _words(tag: Tag) -> str:
+    """標籤裡的文字，只看前面一段。沒關閉的連結會把後面整頁都包進來。"""
+    out, size = [], 0
+    for s in tag.stripped_strings:
+        out.append(s[:300])
+        if (size := size + len(s)) >= 300 or len(out) >= 40:
+            break
+    return " ".join(out)
+
+
+def links_of(tags: list[Tag], base: str) -> list[Link]:
+    """整頁的標籤裡，連到其他網頁的連結。同一個網址只留一個：內文裡的優先，其次是先出現的。"""
     clean = lambda s: re.sub(r"\s+", " ", printable(str(s or ""))).strip()  # noqa: E731
-    for a in soup.find_all("a", href=True, limit=MAX_LINKS):
+    # 先把整頁看一遍記下來。每個連結各自往上、往下找的話，連結很多的網頁會讓程式停住幾十秒
+    chrome: dict[int, bool] = {}  # 在選單、頁尾裡
+    for t in tags:
+        chrome[id(t)] = t.name in _CHROME or chrome.get(id(t.parent), False)
+    heads: dict[int, tuple[int, Tag | None]] = {}  # 每個區塊裡面有幾個標題、第一個是哪個
+    for t in reversed(tags):
+        n, first = heads.get(id(t), (0, None))
+        if t.name in _HEADINGS:
+            n, first = n + 1, t
+        if n:
+            heads[id(t.parent)] = (heads.get(id(t.parent), (0, None))[0] + n, first)
+
+    found, shared = [], {}
+    for a in [t for t in tags if t.name == "a" and t.has_attr("href")][:MAX_LINKS]:
         url = absolute(base, a["href"]).split("#")[0]
         if not url.startswith(("http://", "https://")) or len(url) > 1000:
             continue
-        text = clean(a.get_text(" ", strip=True)) or clean(a.get("aria-label") or a.get("title"))
-        if not text or _READ_MORE.fullmatch(text):
-            box = a
-            for _ in range(4):
-                if (box := box.parent) is None:
-                    break
-                if (heads := beside.get(id(box))) is None:  # 每個區塊只看一次、只看前面一段，連結很多時才不會把整頁翻好幾百遍
-                    heads = beside[id(box)] = [t for t in islice(box.descendants, 2000) if t.name and _HEADING.match(t.name)][:2]
-                if heads:
-                    text = clean(heads[0].get_text(" ", strip=True)) if len(heads) == 1 else ""
-                    break
-            else:
-                text = ""
         try:
             key = canonical(url)
         except ValueError:  # 連接埠寫錯之類的網址
             continue
-        if text and not (key in out and out[key].main):
-            main = a.find_parent(["nav", "footer", "aside", "header"]) is None
-            if main or key not in out:
-                out[key] = Link(text[:300], url, main)
+        text, under = clean(_words(a)) or clean(a.get("aria-label") or a.get("title")), None
+        if not text or _READ_MORE.fullmatch(text):
+            box, label, text = a, text, ""
+            for _ in range(4):
+                if (box := box.parent) is None:
+                    break
+                n, first = heads.get(id(box), (0, None))
+                if n:
+                    if n == 1:
+                        text, under = clean(_words(first)), (id(first), label)
+                        shared.setdefault(under, set()).add(key)
+                    break
+        if text:
+            found.append((key, Link(text[:300], url, not chrome[id(a)]), under))
+    out: dict[str, Link] = {}
+    for key, link, under in found:
+        if len(shared.get(under, ())) > 2:  # 同一個標題底下好幾個「詳情」：是整區的標題，不是哪一場的名稱
+            continue
+        if key not in out or link.main and not out[key].main:
+            out[key] = link
     return list(out.values())
 
 
@@ -378,27 +421,27 @@ def html_to_text(body: bytes | str, charset: str = "") -> tuple[str, str]:
 def read_html(body: bytes | str, charset: str = "", base: str = "") -> tuple[str, str, list[Link]]:
     """回傳 (標題, 純文字, 連結)；有給網頁自己的網址 base 才取連結。"""
     html = body if isinstance(body, str) else decode(body, charset)
-    soup = BeautifulSoup("<".join(html.split("<", MAX_TAGS)[:MAX_TAGS]), "html.parser")
-    links = links_of(soup, base) if base else []
-    metas = []
-    title = ""
-    for sel in ('meta[property="og:title"]', 'meta[name="twitter:title"]'):
-        if (t := soup.select_one(sel)) and t.get("content"):
-            title = str(t["content"]).strip()
-            break
-    if not title and soup.title:
-        title = soup.title.get_text(" ", strip=True)
-    for sel in ('meta[name="description"]', 'meta[property="og:description"]'):
-        if (t := soup.select_one(sel)) and t.get("content"):
-            metas.append(untag(str(t["content"])).strip())
-            break
-    for tag in soup(["script", "style", "noscript", "nav", "footer", "aside", "svg", "iframe", "template",
-                     "select", "button", "input", "textarea", "datalist"]):
-        tag.decompose()  # 不移除 form：許多學校與政府網站（ASP.NET）把整頁包在 form 裡
-    articles = soup.find_all("article")
-    root = soup.find("main") or (articles[0] if len(articles) == 1 else None) or soup.body or soup
-    text = root.get_text("\n", strip=True)
-    if len(text) < 200 and soup.body:
-        text = soup.body.get_text("\n", strip=True)
-    text = re.sub(r"\n{2,}", "\n", printable("\n".join([*metas, text]))).strip()
-    return re.sub(r"\s+", " ", printable(re.sub(r"\s", " ", title))).strip()[:300], text[:60_000], links
+    soup = Page("<".join(html.split("<", MAX_TAGS)[:MAX_TAGS]), "html.parser")
+    tags = soup.find_all(True)
+    skip: dict[int, bool] = {}  # 不是內文的標籤，連同包在裡面的。只記下來，不從網頁裡拿掉：一個一個拿掉，標籤很多時要幾十秒
+    kept: dict[str, list[Tag]] = {"main": [], "article": [], "body": []}
+    meta: dict[tuple[str, object], str] = {}
+    for t in tags:
+        skip[id(t)] = t.name in _NOT_TEXT or skip.get(id(t.parent), False)
+        if t.name in kept and not skip[id(t)]:
+            kept[t.name].append(t)
+        elif t.name == "meta" and t.get("content"):
+            for attr in ("property", "name"):
+                meta.setdefault((attr, t.get(attr)), str(t["content"]).strip())
+
+    def words(root: Tag) -> str:
+        return "\n".join(s for x in root.descendants if type(x) in (NavigableString, CData) and not skip.get(id(x.parent)) and (s := x.strip()))
+
+    title = meta.get(("property", "og:title")) or meta.get(("name", "twitter:title")) or (soup.title.get_text(" ", strip=True) if soup.title else "")
+    about = untag(meta.get(("name", "description")) or meta.get(("property", "og:description")) or "")
+    root = kept["main"] or (kept["article"] if len(kept["article"]) == 1 else []) or kept["body"] or [soup]
+    text = words(root[0])
+    if len(text) < 200 and kept["body"]:
+        text = words(kept["body"][0])
+    text = re.sub(r"\n{2,}", "\n", printable(f"{about}\n{text}")).strip()
+    return re.sub(r"\s+", " ", printable(re.sub(r"\s", " ", title))).strip()[:300], text[:60_000], links_of(tags, base) if base else []

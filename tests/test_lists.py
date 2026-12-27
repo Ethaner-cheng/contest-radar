@@ -38,6 +38,23 @@ def test_links_carry_the_name_they_stand_for():
     assert ("Contests", "https://society.example/contests") in [(x.text, x.url) for x in links if not x.main]
 
 
+@pytest.mark.parametrize("rows", [5, 100, 400])
+@pytest.mark.parametrize("after", ["", "<h2>聯絡我們</h2>"])
+def test_section_heading_is_not_the_name_of_every_row(rows, after):
+    """「機器人競賽公告」底下列了很多場，每一列的「詳情」不能都叫這個名稱，否則好幾場會混成同一場。"""
+    each = "".join(f"<li><span>3/{i % 28 + 1}</span> 第{i + 3}屆甲乙盃機器人競賽 <a href='/news/{i}'>詳情</a></li>" for i in range(rows))
+    links = read_html(f"<body><div><h2>機器人競賽公告</h2><ul>{each}</ul>{after}</div><a href='/x'>丙丁盃機器人競賽</a></body>", base=HUB)[2]
+    assert [x.text for x in links] == ["丙丁盃機器人競賽"]
+
+
+def test_card_with_a_few_buttons_keeps_its_heading():
+    """同一張卡片的「報名」「官網」「更多」都是這一場的，旁邊有幾張照片也不影響；內容很長、標題在很後面也一樣。"""
+    card = ("<div>" + "<i></i>" * 3000 + "<h3>{0} 甲乙盃機器人競賽</h3><p><a href='/{0}/a'>立即報名</a> <a href='/{0}/b'>官網</a></p>"
+            "<p><a href='/{0}/1.jpg'><img></a><a href='/{0}/2.jpg'><img></a><a href='/{0}/3.jpg'><img></a></p><a href='/{0}/c'>了解更多</a></div>")
+    links = read_html(f"<main><h1>競賽</h1>{card.format(2098)}{card.format(2099)}</main>", base=HUB)[2]
+    assert [(x.text, x.url[-6:]) for x in links] == [(f"{y} 甲乙盃機器人競賽", f"{y}/{p}") for y in (2098, 2099) for p in "abc"]
+
+
 # ---- 哪些連結值得跟 ----
 def link(text, url="https://society.example/x", main=True):
     return Link(text, url, main)

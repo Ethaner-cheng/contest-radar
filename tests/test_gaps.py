@@ -616,6 +616,36 @@ def test_stored_results_news_is_rechecked(tmp_path):
     assert got == {"2026 甲乙抗震盃模型競賽": "2026-11-09", "戊己機器人競賽": None}
 
 
+def test_page_that_is_an_empty_shell_is_not_judged_by_its_title(tmp_path):
+    """有些網站要執行程式才有內容，讀到的只有「某某網 - Competitions, Hackathons」。競賽資料來自搜尋摘要，更新規則時不能因此刪掉。"""
+    shell = "Zunstop - Competitions, Quizzes, Hackathons and Internships for Students"
+    d = Database(tmp_path / "x.db")
+    for i, (name, title, text) in enumerate([("Alpha Silicon Challenge 2099", shell, ""), ("Student Contests 2099", shell, "Robotics contests, hackathons and quizzes for students.")]):
+        d.save(Contest(name, f"https://a{i}.example/x", "web", ["semiconductor"]))
+        d.save_page(f"https://a{i}.example/x", title, text)
+    d._c.execute("PRAGMA user_version=1")
+    d._c.commit()
+    d.close()
+    d = Database(tmp_path / "x.db")
+    got = [r["name"] for r in d.query(status="all")]
+    d.close()
+    assert got == ["Alpha Silicon Challenge 2099"]
+
+
+def test_recheck_keeps_labels_written_in_the_page_title(tmp_path):
+    """名稱整理過後，「材料科學」可能只剩頁面標題有寫；更新規則時拿掉的話，用材料篩選就找不到這一場。"""
+    d = Database(tmp_path / "x.db")
+    d.save(Contest("Zorvex High School Materials Competition", "https://a.example/x", "web", ["engineering", "materials"]))
+    d.save_page("https://a.example/x", "High School Materials Competition - Materials Science & Engineering", "Engineering students, submit a sample and see how strong it is. An engineering competition for high schools.")
+    d._c.execute("PRAGMA user_version=1")
+    d._c.commit()
+    d.close()
+    d = Database(tmp_path / "x.db")
+    got = [r["domains"] for r in d.query(status="all")]
+    d.close()
+    assert got == [["engineering", "materials"]]
+
+
 def test_tags_written_in_the_page_description_are_not_text():
     html = """<html><head><title>競賽資訊公告｜第十八屆甲乙智慧機器手實作競賽 - 國立丙大學</title>
     <meta property="og:description" content="&lt;p&gt;🔹競賽名稱：第十八屆甲乙智慧機器手實作競賽&lt;br /&gt;&#10;🔹 主辦單位：甲乙科技&lt;br /&gt;&#10;報名截止：2099/3/13&lt;/p&gt;"></head>

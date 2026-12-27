@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .dates import cut_by_rules, find_rounds, last_day, latest_year, published, reported, verify_quote
+from .dates import cut_by_rules, find_rounds, last_day, latest_year, published, reported, school_year, verify_quote
 from .domains import _PATTERNS, classify, ends_as_camp, has_contest_word, is_camp, is_corporate, is_news, off_field, own_post, without_topics
 from .models import Contest
 from .net import canonical
@@ -53,7 +53,7 @@ KEEP_CLOSED = 60       # 一般競賽截止後保留的天數
 KEEP_RECURRING = 550   # 例行競賽保留約 18 個月，足以等到下一屆
 NEXT_EDITION = 180    # 截止日相差超過這個天數就視為不同屆；差幾天多半是延長報名
 KEEP_UNDATED = 180     # 沒有任何日期、也很久沒再搜到的競賽
-RULES = 10             # 比對名稱的規則改了就加一，舊資料會重新合併一次
+RULES = 11             # 比對名稱的規則改了就加一，舊資料會重新合併一次
 _SOCIAL = {"youtube", "facebook", "instagram", "threads", "x", "bluesky"}
 _NEWEST = "deadline DESC, year DESC, id"  # 沒寫年份的網頁可能符合好幾屆，歸到最新的一屆
 TOPICAL = {"devpost", "mlh", "ctftime", "drivendata", "luma"}  # 只收黑客松、資安或資料競賽的來源，領域由平台決定
@@ -738,12 +738,18 @@ def succeeds(a, b) -> bool:
 
 
 # 最後一個已知的日子。沒有截止日但活動已結束，也算截止；什麼日期都沒有時看是哪一年的場次：
-# 「2026 某某競賽」過了 2026 年就是結束了，「115 學年度」會跨到隔年夏天。
-_LAST_DAY = "COALESCE(deadline,event_end,event_start,last_day(name),year||'-12-31')"
+# 「2026 某某競賽」過了 2026 年就是結束了，「115 學年度」會跨到隔年夏天。學年度可能只寫在合併進來的另一個網頁上。
+_LAST_DAY = ("COALESCE(deadline,event_end,event_start,NULLIF(max(COALESCE(last_day(name),year||'-12-31',''),"
+             "COALESCE((SELECT max(school_end(t.title)) FROM links t WHERE t.contest_id=id AND (t.title LIKE '%學%' OR t.title LIKE '%year%')),'')),''))")
 
 
 def _last_day(name: str) -> str | None:
     return day.isoformat() if (day := last_day(name)) else None
+
+
+def _school_end(name: str) -> str:
+    """名稱寫的學年度到哪一天；沒寫學年度就是空字串。"""
+    return f"{year + 1}-07-31" if (year := school_year(name)) else ""
 
 
 class Database:
@@ -753,6 +759,7 @@ class Database:
         self._c = sqlite3.connect(path, check_same_thread=False)
         self._c.row_factory = sqlite3.Row
         self._c.create_function("last_day", 1, _last_day, deterministic=True)
+        self._c.create_function("school_end", 1, _school_end, deterministic=True)
         self._lock = threading.RLock()
         with self._lock:
             self._c.execute("PRAGMA foreign_keys=ON")
@@ -786,7 +793,8 @@ class Database:
         if "recur" in have("contests"):
             for cid in changed if fresh_rules else ():
                 self._absorb(self._c, cid)
-            if not fresh_rules:  # 規則改過：截止日與領域要重新判斷，沒改名的也可能和別筆是同一場
+            if not fresh_rules and self._c.execute("SELECT 1 FROM contests").fetchone():  # 規則改過：截止日與領域要重新判斷，沒改名的也可能和別筆是同一場
+                print("程式更新過，正在用新的規則重新整理清單，競賽多時約需一分鐘……", flush=True)
                 self._redate(self._c)
                 self._remerge(self._c)
                 self._recheck(self._c)
@@ -851,7 +859,9 @@ class Database:
                 if any(succeeds(x, r) for x in rows):
                     old.append(r["id"])
         day = lambda n: (date.today() - timedelta(days=n)).isoformat()  # noqa: E731
-        c.execute(f"DELETE FROM contests WHERE starred=0 AND (({_LAST_DAY}<? AND recur=0) OR {_LAST_DAY}<?)", (day(KEEP_CLOSED), day(KEEP_RECURRING)))
+        # 「116 學年度，6月30日截止」在開學前就截止的，留到那個學年度過完：太早刪掉，重讀同一頁會以為是明年六月
+        c.execute(f"DELETE FROM contests WHERE starred=0 AND (({_LAST_DAY}<? AND recur=0 AND school_end(name)<?) OR {_LAST_DAY}<?)",
+                  (day(KEEP_CLOSED), day(0), day(KEEP_RECURRING)))
         c.executemany(f"DELETE FROM contests WHERE id=? AND starred=0 AND {_LAST_DAY}<?", [(i, day(KEEP_CLOSED)) for i in old])
         c.execute("DELETE FROM contests WHERE starred=0 AND COALESCE(deadline,event_end,event_start) IS NULL AND last_seen<?", (day(KEEP_UNDATED),))
 
@@ -1100,7 +1110,9 @@ class Database:
                 c.execute(f"UPDATE contests SET {','.join(f'{k}=?' for k in fields)} WHERE id=?", (*new, r["id"]))
         for r in c.execute("SELECT id,name,organizer,domains,summary,recur,COALESCE(deadline,event_start) AS day FROM contests WHERE starred=0 AND hidden=0 AND domains<>'[]'").fetchall():
             old = json.loads(r["domains"])
-            links = c.execute("SELECT l.source, l.url, COALESCE(p.title,l.title) AS title, p.text FROM links l LEFT JOIN pages p ON p.url=l.url WHERE l.contest_id=?", (r["id"],)).fetchall()
+            # 要執行程式才有內容的網站，讀到的標題只是網站名稱；這種頁面的資料來自搜尋摘要，用當時的標題判斷
+            links = c.execute("SELECT l.source, l.url, CASE WHEN p.text<>'' THEN COALESCE(p.title,l.title) ELSE l.title END AS title, p.text"
+                              " FROM links l LEFT JOIN pages p ON p.url=l.url WHERE l.contest_id=?", (r["id"],)).fetchall()
             if links and not r["day"] and all(x["source"] in ("web", "societies") and is_news(x["title"]) for x in links):  # 只有賽後新聞：每年辦的標成已結束，其餘移除
                 ended = r["recur"] and next((d for x in links if (d := reported(x["text"] or "", x["url"]))), None)
                 if ended:
@@ -1120,7 +1132,10 @@ class Database:
                 c.execute("UPDATE contests SET summary=? WHERE id=?", (own, r["id"]))
             elif links and all(x["text"] for x in links):
                 field = {x["url"]: home.field for x in links if (home := owner(x["url"]))}
-                new = [d for x in links for d in classify(r["name"], x["text"], field.get(x["url"], ()), r["organizer"], x["source"] == "bhuntr")]
+                about = lambda name, x: classify(name, x["text"], field.get(x["url"], ()), r["organizer"], x["source"] == "bhuntr")  # noqa: E731
+                new = [d for x in links for d in about(r["name"], x)]
+                if not {*old} <= {*new}:  # 收錄時看的是頁面標題，後來名稱可能改短了
+                    new += [d for x in links for d in about(clean_name(x["title"] or ""), x)]
             elif old == ["corporate"]:  # 沒有存內文，至少能從名稱與主辦單位判斷
                 new = classify(r["name"], organizer=r["organizer"])
             else:
@@ -1174,8 +1189,12 @@ class Database:
         """已截止的競賽中，清單裡同一屆還是「截止日未確認」的。頒獎新聞常沒寫截止日，補上才不會讓人以為還能報名。"""
         with self._lock:
             rows = [dict(r) for r in self._c.execute("SELECT name,norm,year,deadline,organizer FROM contests WHERE deadline IS NULL AND year IS NOT NULL")]
+            pages = {canonical(r["url"]) for r in self._c.execute("SELECT url FROM contests WHERE COALESCE(deadline,event_end,event_start) IS NULL")}
         out = []
         for c, rank in lapsed:
+            if c.deadline and canonical(c.url) in pages:  # 不確定是哪一年時先列著的那一頁，現在知道已經過了
+                out.append((c, rank))
+                continue
             name = clean_name(c.name)
             me = {"name": name, "norm": norm_name(name) or name.lower(), "year": latest_year(name), "deadline": None, "organizer": c.organizer}
             if c.deadline and me["year"] and any(r["year"] == me["year"] and same_event(me, r) for r in rows):

@@ -4,7 +4,9 @@ import socket
 import threading
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpcore
 import httpx
@@ -147,6 +149,81 @@ def test_site_that_drips_forever_is_given_up(monkeypatch, head):
     server.close()
 
 
+class Site:
+    """本機的假網站：each[路徑] 是 (拖幾秒, 轉到哪裡或內容)，沒列的回 404。"""
+
+    def __init__(self, each: dict):
+        site, self.each, self.asked = self, each, []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                site.asked.append(self.path)
+                wait, then = site.each.get(self.path, (0, None))
+                time.sleep(wait)
+                body = then.encode() if then and not then.startswith(("/", "http")) else b""
+                self.send_response(404 if then is None else 200 if body else 302)
+                self.send_header("Content-Type", "text/plain" if "robots" in self.path else "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                if then and not body:
+                    self.send_header("Location", then)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a): pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def sites(monkeypatch):
+    """sites({路徑: (拖幾秒, 內容)})：開一個本機的假網站。"""
+    monkeypatch.setattr(net, "is_public", lambda a: True)
+    opened = []
+
+    def go(each):
+        opened.append(Site(each))
+        return opened[-1]
+    yield go
+    for s in opened:
+        s.server.shutdown()
+        s.server.server_close()
+
+
+@pytest.mark.parametrize("path", ["/p", "/robots.txt"], ids=["頁面一直轉址", "robots.txt 一直轉址"])
+def test_redirects_share_one_time_limit(monkeypatch, sites, path):
+    """每次轉址都重新計時的話，每次只拖一下、又一直轉址的網站，可以讓一頁花上二十幾分鐘。"""
+    monkeypatch.setattr(net, "TOTAL", 1)
+    site = sites({"/p": (0, "內容")} | {f"{path}{f'?{i}' if i else ''}": (0.6, f"{path}?{i + 1}") for i in range(5)})
+    f, at = Fetcher(gap=0), time.monotonic()
+    with pytest.raises(FetchError):
+        f.fetch(site.url + "/p")
+    assert time.monotonic() - at < 2.5
+    f.close()
+
+
+def test_time_spent_elsewhere_does_not_make_a_site_forbidden(monkeypatch, sites):
+    """前一個網站拖太久、剩下的時間不夠讀下一個網站的 robots.txt：這一頁放棄就好，不能記成那個網站不准讀。"""
+    monkeypatch.setattr(net, "TOTAL", 1.5)
+    good = sites({"/robots.txt": (0.6, "User-agent: *\nAllow: /"), "/p": (0, "內容")})
+    slow = sites({"/p": (1.2, good.url + "/p")})
+    f = Fetcher(gap=0)
+    with pytest.raises(FetchError, match="太久沒有回應"):
+        f.fetch(slow.url + "/p")
+    assert f.fetch(good.url + "/p")[0].decode() == "內容"
+    f.close()
+
+
+def test_waiting_for_our_own_turn_is_not_the_sites_fault(monkeypatch, sites):
+    """同一個網站要隔一下才讀下一頁；排隊的時間不能算在時限裡，否則排在後面的都會失敗。"""
+    monkeypatch.setattr(net, "TOTAL", 1)
+    site = sites({f"/{i}": (0, f"第 {i} 頁") for i in range(4)})
+    f = Fetcher(gap=0.3)
+    with ThreadPoolExecutor(4) as pool:
+        assert [r[0].decode() for r in pool.map(lambda i: f.fetch(f"{site.url}/{i}"), range(4))] == [f"第 {i} 頁" for i in range(4)]
+    f.close()
+
+
 def test_broken_redirect_is_a_normal_failure(monkeypatch):
     monkeypatch.setattr("contest_radar.net.check_public", lambda url: None)
     f = Fetcher(gap=0)
@@ -214,6 +291,18 @@ def test_many_read_more_links_are_quick(one):
     """「更多」這種連結要看旁邊的標題；連結很多、標籤也很多的網頁，不能每個連結都把整頁翻一遍。"""
     page = "<main>" + "".join(one.format(i) for i in range(300)) + "<br>" * 6000 + "</main>"
     assert cpu(lambda: read_html(page, base="https://a.tw/")) < 2.5
+
+
+@pytest.mark.parametrize("page, links", [
+    ("".join(f'<a href="/{i}">連結{i}' for i in range(400)) + "<b>字</b>" * 9_000, 400),
+    ("<div>" * 8_000 + "".join(f'<a href="/{i}">連結{i}</a>' for i in range(800)), 800),
+    ("<br><input>" * 9_000, 0),
+], ids=["連結都沒關閉", "連結包在很多層裡", "很多輸入框"])
+def test_malformed_page_is_quick_and_complete(page, links):
+    """沒關閉的標籤會一層包一層；不到 100 KB 就能讓搜尋停住十幾秒。讀快一點，也不能漏掉後面的內容。"""
+    got = []
+    assert cpu(lambda: got.append(read_html(page + "<p>報名截止</p>", base="https://a.tw/"))) < 2.5
+    assert got[0][1].endswith("報名截止") and len(got[0][2]) == links
 
 
 def test_read_more_links_still_take_the_heading_beside_them():

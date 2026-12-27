@@ -49,10 +49,11 @@ def _serve(a: argparse.Namespace) -> int:
             return 0
         print(f"連接埠 {a.port} 被其他程式占用。請改用別的，例如：uv run python -m contest_radar serve --port {a.port + 1}")
         return 1
+    app = create_app(Settings())  # 先準備好清單再開瀏覽器：更新程式後第一次開啟要重新整理一陣子
     print(f"競賽雷達：{url}（按 Ctrl+C 結束）")
     if not a.no_browser:
         threading.Timer(1.2, webbrowser.open, [url]).start()
-    uvicorn.run(create_app(Settings()), host="127.0.0.1", port=a.port, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
     return 0
 
 

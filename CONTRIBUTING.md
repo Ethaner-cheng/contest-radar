@@ -6,7 +6,7 @@
 
 在工具裡按「使用回饋」，或到這個專案的 Issues 頁面新增。Issue 是公開的，請不要貼金鑰、電話或信箱。
 
-安全漏洞請不要開公開的 Issue。請用專案頁面 Security 分頁的「Report a vulnerability」私下回報。
+安全漏洞請不要在公開的 Issue 寫出細節。專案頁面的 Security 分頁有「Report a vulnerability」按鈕時，請用它私下回報；沒有這個按鈕時，請開一個只寫「想私下回報安全問題」的 Issue，等維護者告訴你怎麼聯絡。
 
 ## 改程式
 
