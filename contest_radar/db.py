@@ -53,7 +53,7 @@ KEEP_CLOSED = 60       # 一般競賽截止後保留的天數
 KEEP_RECURRING = 550   # 例行競賽保留約 18 個月，足以等到下一屆
 NEXT_EDITION = 180    # 截止日相差超過這個天數就視為不同屆；差幾天多半是延長報名
 KEEP_UNDATED = 180     # 沒有任何日期、也很久沒再搜到的競賽
-RULES = 11             # 比對名稱的規則改了就加一，舊資料會重新合併一次
+RULES = 12             # 比對名稱的規則改了就加一，舊資料會重新合併一次
 _SOCIAL = {"youtube", "facebook", "instagram", "threads", "x", "bluesky"}
 _NEWEST = "deadline DESC, year DESC, id"  # 沒寫年份的網頁可能符合好幾屆，歸到最新的一屆
 TOPICAL = {"devpost", "mlh", "ctftime", "drivendata", "luma"}  # 只收黑客松、資安或資料競賽的來源，領域由平台決定
@@ -581,8 +581,24 @@ _SAME_TAIL = re.compile(r"(?:registration|register|submissions?|open|now|is|live
                         r"launch|announce(?:d|ment)|overview|info(?:rmation)?|for|students?|series|program(?:me)?|winners?|results?|call|by|devpost|mlh|luma|kaggle|unstop|edition|season|online|virtual|guide|tracks?|event)+")
 
 
+def _siblings(a, b) -> bool:
+    """「某某 Hackathon – Oslo」「某某 Hackathon – Delft」：同一個網站上一場一頁，開頭相同、結尾各寫各的，是各地分開辦的。"""
+    (ha, pa), (hb, pb) = (_page_key(r["url"] or "") if "url" in r.keys() else ("", "") for r in (a, b))
+    if not ha or ha != hb or pa == pb:
+        return False
+    wa, wb = (re.findall(r"[a-z0-9]+", re.sub(r"\b20\d\d\b", "", r["name"].lower())) for r in (a, b))
+    n = next((i for i, (x, y) in enumerate(zip(wa, wb)) if x != y), min(len(wa), len(wb)))
+    tails, head = wa[n:] + wb[n:], "".join(wa[:n])
+    if len(head) < 8 or not wa[n:] or not wb[n:] or any(has_contest_word(w) or _SAME_TAIL.fullmatch(w) or _FINALE.fullmatch(w) for w in tails):
+        return False
+    # 競賽自己的網站也有「某某 – Judges」「某某 – Sponsors」，網址只寫 /judges；一場一頁的網站，網址會寫出整個名稱
+    return bool(_LISTS.search(ha)) or all(head in re.sub(r"[\W_]", "", p.lower()) for p in (pa, pb))
+
+
 def distinct(a, b) -> bool:
     """名稱很像，但組別、縣市或城市不同，是分開報名的競賽；合併會讓其中一場的截止日消失。"""
+    if _siblings(a, b):
+        return True
     na, nb = (unicodedata.normalize("NFKC", r["name"]).lower().replace("臺", "台") for r in (a, b))
     if re.sub(r"\W+", "", na) == re.sub(r"\W+", "", nb):
         return False  # 「RoboCupJunior」與「RoboCup Junior」只差一個空格
@@ -943,6 +959,7 @@ class Database:
             norm = norm_name(name) or name.lower()
         today = date.today().isoformat()
         iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        held = iso(x.event_end)
         with self._tx() as c:
             row = c.execute("SELECT c.* FROM links l JOIN contests c ON c.id=l.contest_id WHERE l.url=?", (url,)).fetchone()
             if row is None:
@@ -965,6 +982,8 @@ class Database:
                 if x.deadline and (same_page or not due):
                     due, quote = iso(x.deadline), x.deadline_quote
                 quote = quote or x.deadline_quote
+                if row["event_end"] and not (same_page and not row["event_start"] and not held):  # 只知道「某日以前已結束」的，同一頁不再這麼寫就是又開放了
+                    held = row["event_end"]
                 # 社群貼文的標題常被截斷；有更完整的名稱就換掉。
                 fuller = bool(re.search(rf"{_NOUN}$", norm)) and not re.search(rf"{_NOUN}$", row["norm"])
                 # 同一頁重新整理出的名稱較新；AI 取過的名稱只由 AI 更新。
@@ -978,7 +997,7 @@ class Database:
                     (name if rename else row["name"], norm if rename else row["norm"],
                      year if rename and same_page and year else row["year"] or year,
                      pick(x.organizer, row["organizer"]), pick(x.summary, row["summary"]), json.dumps(doms), due, quote,
-                     row["event_start"] or iso(x.event_start), row["event_end"] or iso(x.event_end),
+                     row["event_start"] or iso(x.event_start), held,
                      pick(x.location, row["location"]), pick(x.mode, row["mode"]), x.region if same_page and x.region else row["region"] or x.region,
                      pick(x.eligibility, row["eligibility"]), pick(x.prize, row["prize"]), int(row["ai"] or x.ai), today, cid))
                 if x.recur > row["recur"]:
@@ -1078,15 +1097,22 @@ class Database:
 
     @staticmethod
     def _redate(c: sqlite3.Connection) -> None:
-        """日期規則改過後，用存下來的網頁重讀截止日；寫明已截止又沒有日期的移除。AI 從原文找到、規則讀不到的照舊。"""
-        from .pipeline import page_title, read_deadline
-        for r in c.execute("SELECT l.url, l.title, l.deadline, l.deadline_quote AS quote, l.contest_id AS id, p.title AS page, p.text, c.deadline AS due, c.starred, c.hidden,"
+        """日期規則改過後，用存下來的網頁重讀截止日，沒有任何日期的補上活動日；寫明已截止又沒有日期的移除。AI 從原文找到、規則讀不到的照舊。"""
+        from .pipeline import page_title, read_deadline, read_event
+        for r in c.execute("SELECT c.id, c.name, l.title, p.title AS page, p.text FROM contests c JOIN links l ON l.contest_id=c.id JOIN pages p ON p.url=l.url"
+                           " WHERE COALESCE(c.deadline,c.event_start,c.event_end) IS NULL AND l.source IN ('web','societies') ORDER BY l.url<>c.url").fetchall():
+            if when := read_event(r["name"], page_title(r["page"], r["title"]), r["text"]):
+                c.execute("UPDATE contests SET event_start=?, event_end=? WHERE id=? AND event_start IS NULL", (*(d.isoformat() for d in when), r["id"]))
+        for r in c.execute("SELECT l.url, l.title, l.deadline, l.deadline_quote AS quote, l.contest_id AS id, p.title AS page, p.text, c.deadline AS due, COALESCE(c.event_end,c.event_start,'9') AS held, c.recur, c.norm, c.starred, c.hidden,"
                            " (SELECT count(*) FROM links x WHERE x.contest_id=c.id) AS n FROM links l JOIN pages p ON p.url=l.url JOIN contests c ON c.id=l.contest_id"
                            " WHERE l.source IN ('web','societies') AND c.rounds='[]'").fetchall():
             got = read_deadline(page_title(r["page"], r["title"]), r["text"], r["url"])
             if got.closed:
-                if not r["due"] and r["n"] == 1 and not r["starred"] and not r["hidden"]:
-                    c.execute("DELETE FROM contests WHERE id=?", (r["id"],))
+                if not r["due"] and r["held"] >= date.today().isoformat() and r["n"] == 1 and not r["starred"] and not r["hidden"]:
+                    if r["held"] == "9" and r["recur"] == 2 and not topic_only(r["norm"]):  # 每年辦的留著等下一屆，標成已結束
+                        c.execute("UPDATE contests SET event_end=? WHERE id=?", ((date.today() - timedelta(days=1)).isoformat(), r["id"]))
+                    else:
+                        c.execute("DELETE FROM contests WHERE id=?", (r["id"],))
                 continue
             new = got.due.isoformat() if got.due else None
             if new == r["deadline"] or r["deadline"] and not cut_by_rules(r["deadline"], r["quote"], r["text"]) and verify_quote(r["deadline"], r["quote"], r["text"]):
@@ -1101,8 +1127,8 @@ class Database:
     @staticmethod
     def _recheck(c: sqlite3.Connection) -> None:
         """分類規則改過後，用存下來的網頁重新判斷領域，已不相關的移除。收藏、隱藏，以及使用者指名找來的（沒有領域）不動。"""
-        from .lists import not_one
-        from .pipeline import tidy
+        from .lists import is_index, not_one
+        from .pipeline import _VAGUE, only_news, tidy
         from .sources.societies import owner
         fields = ("organizer", "summary", "prize", "eligibility", "location")
         for r in c.execute(f"SELECT id,{','.join(fields)} FROM contests").fetchall():  # 舊版沒有清掉的標籤與填充字
@@ -1113,6 +1139,12 @@ class Database:
             # 要執行程式才有內容的網站，讀到的標題只是網站名稱；這種頁面的資料來自搜尋摘要，用當時的標題判斷
             links = c.execute("SELECT l.source, l.url, CASE WHEN p.text<>'' THEN COALESCE(p.title,l.title) ELSE l.title END AS title, p.text"
                               " FROM links l LEFT JOIN pages p ON p.url=l.url WHERE l.contest_id=?", (r["id"],)).fetchall()
+            name = r["name"]
+            if vague := bool(_VAGUE.match(name)):  # 「競賽官網」是連結上的字，看頁面標題才知道是什麼
+                name = next((t for x in links if (t := clean_name(x["title"] or "")) and not _VAGUE.match(t)), name)
+            if is_index(name) or vague and links and not r["day"] and all(only_news(x["text"] or "") for x in links):
+                c.execute("DELETE FROM contests WHERE id=?", (r["id"],))
+                continue
             if links and not r["day"] and all(x["source"] in ("web", "societies") and is_news(x["title"]) for x in links):  # 只有賽後新聞：每年辦的標成已結束，其餘移除
                 ended = r["recur"] and next((d for x in links if (d := reported(x["text"] or "", x["url"]))), None)
                 if ended:
@@ -1133,7 +1165,7 @@ class Database:
             elif links and all(x["text"] for x in links):
                 field = {x["url"]: home.field for x in links if (home := owner(x["url"]))}
                 about = lambda name, x: classify(name, x["text"], field.get(x["url"], ()), r["organizer"], x["source"] == "bhuntr")  # noqa: E731
-                new = [d for x in links for d in about(r["name"], x)]
+                new = [d for x in links for d in about(name, x)]
                 if not {*old} <= {*new}:  # 收錄時看的是頁面標題，後來名稱可能改短了
                     new += [d for x in links for d in about(clean_name(x["title"] or ""), x)]
             elif old == ["corporate"]:  # 沒有存內文，至少能從名稱與主辦單位判斷

@@ -13,6 +13,11 @@ from .sources.web import _SKIP, social_of
 
 # 搜尋結果頁與入口網站，不是單一競賽。
 _INDEX = re.compile(r"^[\w\s-]{0,30}newsletter\s*$|^[^|｜–—-]*電子報\s*$|全文檢索|搜尋結果|新聞通訊社|search results", re.I)
+# 排名頁、行事曆（「Advent Calendar」是連續出題的競賽，不算），以及別人在平台上測試用的假活動
+_NO_NOTICE = re.compile(r"^\W*(?:standings|leaderboards?|scoreboards?|rankings?|排行榜|積分榜|計分板|排名)\s*(?:$|[|｜:：]|[–—-]\s)|"
+                        r"\b(?<!advent )calendar\s*(?:(?:19|20)\d\d(?:\s*[-–/]\s*\d{2,4})?)?\s*(?:$|[|｜:：]|[–—-]\s)|"
+                        r"^\W*(?:(?:hacks?|hackathon|contest|competition|challenge|event)\s+)?test(?:\s+(?:hacks?|hackathon|contest|competition|challenge|event))?\W*\d*\s*$", re.I)
+_EXAM = re.compile(r"(?<![A-Za-z])(?:re-?)?exams?(?![A-Za-z])|補考|期[中末]考", re.I)
 # 「Top 10 Hackathons」「黑客松.com」這類總整理，列的是很多場競賽。
 _EVENTS = r"\b(?:competitions|hackathons|contests|quizzes|events)\b"
 _ROUNDUP = re.compile(rf"^\W*(?:the\s+)?(?:top|best|upcoming|\d{{1,3}}\+?)\s(?!.*\b(?:competition|hackathon|contest|challenge)\b).*{_EVENTS}|{_EVENTS}.*\bcalendar\b|"
@@ -25,7 +30,9 @@ _SITE_OR_FILE = re.compile(r"^[^|｜:：–—-]{2,24}(?:平[台臺]|入口網�
 
 
 def is_index(title: str) -> bool:
-    """搜尋結果頁、入口網站、平台首頁或規則文件。站名是「某某全球資訊網」的單一公告不算。"""
+    """搜尋結果頁、入口網站、平台首頁、規則文件、排名頁、行事曆或考試。站名是「某某全球資訊網」的單一公告不算。"""
+    if _NO_NOTICE.search(title) or _EXAM.search(title) and not has_contest_word(title):
+        return True
     if _INDEX.search(title) or _ROUNDUP.search(title) or _SITE_OR_FILE.search(title) and not has_contest_word(title):
         return True
     m = _PORTAL.search(title)
@@ -52,6 +59,9 @@ def is_listing(title: str, text: str, url: str, dated: bool) -> bool:
     if _CALENDAR.search(title) and _CALENDAR_TEXT.search(text[:600]) and (topic_only(norm_name(parts[0])) or re.search(r"活動[、與及和]|研討會", parts[0])):
         return True
     many = [s for s in parts if _PLURAL.search(s)]
+    page = re.fullmatch(r"(?:.*/)?(?!page/)([^/]+)/(?:page/)?\d{1,3}", urlsplit(url).path.strip("/"))
+    if many and page and _letters(page[1].replace("-", " ")) == _letters(many[0]):  # 「Design Competitions」在 /design-competitions/2：分類列表的第幾頁
+        return True
     guide = [s for s in parts if re.search(r"\bguide\b", s, re.I)]
     rest = [s for s in parts if s not in many + guide and _PAGE_WORDS.sub("", s)]
     if not many or any(latest_year(s) for s in rest):  # 「某某研討會 2027 · Competitions」講的是同一個活動

@@ -10,7 +10,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from typing import NamedTuple
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 
 from . import ai
@@ -232,6 +232,7 @@ def region_of(item: RawItem, text: str) -> str:
 
 _VAGUE = re.compile(r"^\s*(?:公告|最新消息|最新公告|活動訊息|競賽訊息|競賽資訊|比賽資訊|訊息公告|校外競賽|首頁|home\s*$|competitions?\s*$|robotics competition\s*$|news\b|announcements?\b|學生專區|.{0,10}(?:競賽資訊|競賽訊息|公告事項)\s*(?:[(（|｜-]|$)|\S{2,24}(?:系|大學|學院|研究所|學會|協會|公會|基金會|中心|公司|高中|高級中學|高級中等學校|職業學校|國民[中小]學)\s*$|"
                     r"(?:競賽|比賽|活動|重要)(?:時程|日程|介紹|消息|辦法|規則|規章|報名|宣傳|成果|獎項|查詢).{0,6}$|"
+                    r"(?:競賽|比賽|活動|大會|賽事|報名|徵件|官方)\S{0,2}(?:官網|網站|網頁|專頁|連結|頁面)\s*$|(?:(?:official|event|competition|contest)\s+)+(?:web)?(?:site|page)\s*$|"
                     r"(?:(?:19|20)\d\d\s*)?(?:(?:key|important) dates|(?:competition |event |contest )?(?:overview|schedule|timeline|rules|event list))\s*$)", re.I)
 # 社群貼文的標題要看得出是競賽；內文常混進別則貼文的字。
 _POST_NAME = re.compile(r"獎|盃|第\s*\S{1,4}\s*屆|thon\b|\bcup\b", re.I)
@@ -260,6 +261,12 @@ def real_title(title: str, listed: str, text: str) -> str:
         lines = [ln for ln in lines if ln.startswith(title) or re.search(r"[\u4e00-\u9fff]盃|第\s*\S{1,4}\s*屆|20\d\d\s*[\u4e00-\u9fff]", ln)]
     return next((ln for ln in lines if 6 <= len(ln) <= 90 and not _VAGUE.match(ln) and has_contest_word(ln) and not is_news(ln)
                  and norm_name(clean_name(ln)) != "競賽"), title)
+
+
+def only_news(text: str) -> bool:
+    """內文提到競賽的句子全是得獎新聞。"""
+    said = [ln for ln in text[:3000].splitlines() if has_contest_word(ln)]
+    return bool(said) and all(map(is_news, said))
 
 
 def page_title(title: str, listed: str) -> str:
@@ -376,6 +383,15 @@ def read_deadline(title: str, text: str, url: str) -> Reading:
     return Reading(d.value if d else None, d.quote if d else hint or deadline_hint(text), closed, ends if old else None, guess.value if guess and not d else None)
 
 
+def read_event(name: str, title: str, text: str, maybe: date | None = None) -> tuple[date, date] | None:
+    """活動日期。沒寫年份的，在名稱或內文寫的那一屆裡找。maybe 是沒寫年份、推測出來的截止日。"""
+    said = name if latest_year(name) else edition_words(title, text)
+    when = find_event(text, school_year(said) or latest_year(said), edition(said))
+    if when and maybe and when[1] < maybe and not find_event(text):  # 都沒寫年份：「12月31日截止，1月20日比賽」的比賽是隔年
+        when = tuple(_next_year(day) for day in when)
+    return when
+
+
 def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Contest | None:
     """只用規則建立競賽資料；不是競賽、與領域無關或已是舊公告就回傳 None。"""
     page = title or item.title
@@ -386,13 +402,14 @@ def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Con
         item = replace(item, organizer=item.organizer or home.org, hints=item.hints or home.field)
     text = plain(untag(text))
     title = real_title(plain(title or item.title), plain(item.title), text)
-    if _VAGUE.match(title) and not item.structured:
+    nameless = bool(_VAGUE.match(title)) and not item.structured
+    if nameless:
         if item.via and names_contest(item.title) and not _VAGUE.match(item.title):  # 系所網站每一頁都只寫系名，連結上才有名稱
-            title = plain(item.title)
+            title, nameless = plain(item.title), False
         else:  # 找不到更好的名稱，至少寫出是哪個網站的
             title = f"{title.strip()} ({(urlsplit(item.url).hostname or '').removeprefix('www.')})"
     name = clean_name(title)
-    if item.via:
+    if item.via and not _VAGUE.match(link_name(item.title)):  # 連結只寫「競賽官網」的，不是名稱
         name = name_on_list(name, item.title)
     if name and home:
         name = with_org(name, home.org)
@@ -413,13 +430,15 @@ def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Con
     domains = classify(name, text, item.hints, item.organizer, broad=item.source == "bhuntr")
     if not named and (not domains or off_field(name, text, domains)):
         return None
-    due, quote, ended, maybe = item.deadline, item.deadline_quote, None, None
+    due, quote, ended, maybe, shut = item.deadline, item.deadline_quote, None, None, False
     if due and due.year > date.today().year + 5:  # 平台用 9999 年代表「沒有截止日」
         due = None
     if not due and not item.structured:
         got = read_deadline(title, text, item.url)
-        if got.closed:  # 已截止但日期不明的，列出來只會讓人誤以為還能報名
-            return None
+        if got.closed and not ((held := read_event(name, title, text)) and held[1] < date.today()):
+            if held or recurrence(name, text)[0] < ANNUAL or topic_only(norm_name(name)):  # 已截止但日期不明的，列出來只會讓人誤以為還能報名
+                return None
+            shut = True  # 每年辦的留著等下一屆，下面標成已結束
         due, quote, ended, maybe = got.due, got.quote, got.ended, got.maybe
     if vouched and not (due and due >= date.today()):
         return None
@@ -435,13 +454,13 @@ def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Con
     else:
         rounds = []
     start, end = item.event_start, item.event_end
-    if not due and not start and (when := find_event(text, school_year(said) or latest_year(said), edition(said))):
-        if maybe and when[1] < maybe and not find_event(text):  # 都沒寫年份：「12月31日截止，1月20日比賽」的比賽是隔年
-            when = tuple(_next_year(day) for day in when)
+    if not due and not start and (when := read_event(name, title, text, maybe)):
         start, end = when
     if not due and not start and not item.structured and (day := opening_day(text, item.url)):
         start = end = day
     if not item.structured and is_listing(page, text, item.url, bool(due or start)):
+        return None
+    if nameless and not due and not start and only_news(text):  # 標題只寫「最新消息」，內容是恭喜得獎
         return None
     recur, note = recurrence(name, text)
     if recur < 2 and (m := _NTH.search(f"{page} {item.title}" if item.via else page)) and (seen := recurrence(m[0]))[0] > recur:  # 名稱沒留下屆次，但頁面標題有寫
@@ -459,6 +478,8 @@ def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Con
         if not (start or end or latest_year(name)):  # 標成那一年的，才不會列成還能報名
             name = f"{ended.year - (ended.month < 12)} {name}"
     summary = item.summary if item.structured else opening(text)
+    if shut:
+        due, quote, start, end, rounds = None, "", None, date.today() - timedelta(days=1), []
     return Contest(name, item.url, item.source, domains, item.organizer or host_of(text), summary, due, quote, start, end,
                    item.location, item.mode, region_of(item, text), item.eligibility, item.prize, False, recur, note, rounds)
 

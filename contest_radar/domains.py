@@ -155,7 +155,7 @@ def _compile(d: Domain) -> re.Pattern[str]:
 _PATTERNS = {d.key: _compile(d) for d in DOMAINS}
 
 _CONTEST = re.compile(
-    r"競賽|比賽|黑客松|駭客松|徵件|徵文|徵選|徵稿|挑戰賽|大賽|公開賽|錦標賽|格鬥賽|競速賽|聯賽|創作賽|積木賽|[^\W\d_]{1,6}盃|第\s*[\d一二三四五六七八九十百]+\s*屆[^\s\d,，。]{2,18}獎(?![金勵項學助品狀])|創作獎(?![金勵項學助品狀])|(?-i:(?<![A-Za-z])(?:Hack|Make)[A-Z]{2,}[a-z]*)|論文獎|創意賽|發明展|"
+    r"競賽|比賽|徵賽|黑客松|駭客松|徵件|徵文|徵選|徵稿|挑戰賽|大賽|公開賽|錦標賽|格鬥賽|競速賽|聯賽|創作賽|積木賽|[^\W\d_]{1,6}盃|第\s*[\d一二三四五六七八九十百]+\s*屆[^\s\d,，。]{2,18}獎(?![金勵項學助品狀])|創作獎(?![金勵項學助品狀])|(?-i:(?<![A-Za-z])(?:Hack|Make)[A-Z]{2,}[a-z]*)|論文獎|創意賽|發明展|"
     r"(?<![A-Za-z])(?:competitions?|contests?|hackathons?|challenges?|tournaments?|call for papers|paper award|olympiads?|ctf|\w*hacks?)(?![A-Za-z])",
     re.I)
 # 得獎新聞、賽後報導不是可報名的競賽。
@@ -166,7 +166,7 @@ _OPEN = re.compile(r"報名|徵件|收件|截止|簡章|即日起|歡迎.{0,8}(?
 
 
 # 「不得使用自動化程式」、「JPG/PNG/AI 檔」這類文字和競賽領域無關。
-_BANNED = re.compile(r"不接受|不得|不可|禁止|嚴禁|must not|may not|prohibited|not allowed", re.I)
+_BANNED = re.compile(r"不接受|不得|不可|禁止|嚴禁|must not|may not|prohibited|not (?:be )?(?:allowed|accepted|permitted)|ineligible", re.I)
 # 贊助商提供的軟體與線上課程，不是競賽主題：「complimentary software」「Deep Learning Onramp | Self-Paced Online Course」
 _SUPPLIED = re.compile(r"\b(?:complimentary|free|donated|discounted)\s+(?:[\w-]+\s+){0,2}(?:software|licen[cs]es?)|\bsoftware (?:requests?|licen[cs]es?|donations?|sponsors?(?:hip)?)\b|"
                        r"\bneeds? software\b|\bonramp\b|\bself-paced\b|\bonline (?:courses?|training)\b|免費(?:提供)?\S{0,6}軟體(?:授權)?", re.I)
@@ -176,8 +176,8 @@ _TOOL = re.compile(r"(?<![A-Za-z])(?:matlab|simulink)(?![A-Za-z])", re.I)
 _FILETYPE = re.compile(r"(?:JPE?G|PNG|PDF|PSD|EPS|TIFF?|AI|CAD|DWG)(?:\s*[/、,]\s*(?:JPE?G|PNG|PDF|PSD|EPS|TIFF?|AI|CAD|DWG))+", re.I)
 _ART = re.compile(r"藝術|影音|影片|(?<!衛星)影像(?:大賽|創作|徵件)|短片|微電影|紀錄片|漫畫|(?:古典|現代|童|新)詩|詩[作歌]|教案|建築(?:設計|競賽|與設計)|住宅設計|時尚|美學|廚|葡萄酒|繪畫|畫展|美術|插畫|攝影|音樂|歌唱|舞蹈|作文|散文|新詩|朗讀|演講|美食|烘焙|路跑|馬拉松|歌喉|文學|法學|寫作|繪本|成語|書法|短劇|歌曲|圖文|圖像|梗圖|迷因|劇本|電影|戲劇|徵文|美展|家具|LOGO|吉祥物|視覺設計|包裝設計|(?<!軟體)(?<!整合)(?<!設備)(?<!科技)(?<!程式)(?<!應用)(?<!實作)創作(?:大賽|競賽|比賽|募集|徵件|補助)|(?<![A-Za-z])(?:piano|violin|strings|music|singing|dance|poetry|choir|culinary)(?![A-Za-z])", re.I)
 
-# 攝影、路跑、選美的內文常有空拍機、計時晶片等字，但不是技術競賽。
-_PHOTO = re.compile(r"攝影|路跑|(?<![客式發A-Za-z])(?<!編程)馬拉松|公路賽|選美|夫人|(?<![A-Za-z])photo|(?<![A-Za-z])(?:fun|color|colour|charity|road|trail|night|virtual|\d+\s?k)[ -]run(?![A-Za-z])|(?<![A-Za-z])run(?:ning)? (?:race|event)|(?-i:(?<![A-Za-z])RUN(?![A-Za-z]))", re.I)
+# 攝影、路跑、選美的內文常有空拍機、計時晶片等字，但不是技術競賽。Photonics（光電）、Photovoltaic（太陽能）不是攝影。
+_PHOTO = re.compile(r"攝影|路跑|(?<![客式發A-Za-z])(?<!編程)馬拉松|公路賽|選美|夫人|(?<![A-Za-z])photo(?:s|shoot|graph\w*|journal\w*)?(?![A-Za-z])|(?<![A-Za-z])(?:fun|color|colour|charity|road|trail|night|virtual|\d+\s?k)[ -]run(?![A-Za-z])|(?<![A-Za-z])run(?:ning)? (?:race|event)|(?-i:(?<![A-Za-z])RUN(?![A-Za-z]))", re.I)
 # 系上辦的球賽，網頁上到處都是系所的領域。「無人機足球」「機器人拳擊」才是技術競賽
 _SPORT = re.compile(r"[籃排足壘棒羽桌網撞]球|球賽|運動會|田徑|游泳|拔河|龍舟|(?<![A-Za-z])(?:basketball|football|soccer|volleyball|baseball|softball|tennis|badminton|rugby|hockey)(?![A-Za-z])", re.I)
 # 語文、觀光、投資、教學等題目常順帶提到 AI 或軟體；仍可能是企業辦的學生競賽，所以和藝文類分開。
@@ -185,10 +185,19 @@ _DRAWN = re.compile(r"漫畫|繪畫|畫畫|劇場|徵文|作文|歌唱|歌曲|�
 # 英文名稱要緊接著「… Contest」才算；「Photo Editing App Challenge」是寫程式，工程製圖、金屬抽製也不是畫圖
 _DRAWN_EN = re.compile(r"(?<!engineering )(?<!technical )(?<!mechanical )(?<!cad )(?<!deep )(?<!wire )(?<![a-z])(?:drawing|painting|sketching|illustration|photo(?:graphy)?|poetry|poem|"
                        r"singing|songwriting|dance|calligraphy|cosplay|creative writing|short story) (?:challenge|contest|competition|awards?|prize)(?![a-z])", re.I)
+# 「invites photographers …」：一開頭就說找的是攝影師、漫畫家，規則再怎麼提到 AI 也不是技術競賽；同一句還找工程師的不算
+_ARTISTS = re.compile(r"\b(?:invit(?:es?|ing)|call(?:s|ing)? (?:for|on|upon)|open to|welcomes?|seek(?:s|ing)?)\s+(?:[\w’'-]+,?\s+){0,6}?(?:photographers?|illustrators?|cartoonists?|painters?|poets?|film-?makers?|musicians?|composers?|"
+                      r"sculptors?|(?:comics?|visual|graphic|digital|street)\s+artists?|artists)\b", re.I)
+_BUILDERS = re.compile(r"\b(?:engineer|developer|programmer|coder|scientist|researcher|technolog|maker|inventor|hacker|roboticist|start-?up)", re.I)
 _SOFT = re.compile(r"個案|公關|傳播|廣告|英語|英文|雙語|口說|人文|遊程|觀光|旅遊|餐飲|教育創新|教學創新|模擬交易|股市|台股|期貨|理財|零售|行銷|性別|(?<!研究)補助|公益")
 # 國際設計獎與建築競圖：什麼作品都收，簡章會順帶提到能源、軟體、工程。
 _STYLE = re.compile(r"競圖|都市再生|新銳設計|國際設計(?:競賽|大獎|獎)|設計(?:大)?獎|(?<![A-Za-z])(?:product design|design awards?)(?![A-Za-z])", re.I)
 _GENRE = re.compile(r"視覺傳達|平面設計|室內設計|建築設計|景觀設計|時尚設計|服裝設計|產品設計|包裝設計|海報設計|品牌設計|空間設計|珠寶|工藝設計|傳達設計|廣告設計")
+
+
+def for_artists(text: str) -> bool:
+    """介紹的第一段就寫明徵求的是攝影師、插畫家或漫畫家。"""
+    return any(_ARTISTS.search(s) and not _BUILDERS.search(s) for s in re.split(r"[\n.!?。]+", text[:800]))
 
 
 def plain(s: str) -> str:
@@ -286,7 +295,11 @@ _AGENDA = re.compile(r"(?:conference|event|outreach|educational)\s+programming(?
 _AI = r"(?:生成式\s*)?(?:(?<![A-Za-z])AI(?![A-Za-z])|人工智慧)(?:\s*[(（]\s*(?:AI|人工智慧)\s*[)）])?"
 _AI_RULE = re.compile(rf"(?:使用|經|非由)\s*(?:任何|到|各種|了)?\s*{_AI}(?:\s*或\s*{_AI})?|(?:揭露|聲明|標註|註明)[^\n。]{{0,12}}?{_AI}|{_AI}[^\n。]{{0,12}}?(?:揭露|聲明|標註|註明)|"
                       rf"{_AI}\s*(?:技術)?\s*(?:可做為|作為|可作為|僅可)?\s*(?:使用|工具|軟體|生成|輔助|協助|監考|產出|產生|資源|對戰|贊助|協作(?!挑戰|競賽|組)|共創|創作|素養|倫理|浪潮|時代|創意類|影音|假訊息|行銷)|"
-                      rf"(?:在|當|面對|隨著|因應)\s*{_AI}[^\n。，,]{{0,20}}?(?:當下|今日|今天|趨勢|快速發展|蓬勃發展)|(?:rapid|recent)\s+(?:advances?|advancements?|development|rise|growth|evolution)\s+(?:of|in)\s+(?:{_AI}|artificial\s+intelligence)", re.I)
+                      rf"(?:在|當|面對|隨著|因應)\s*{_AI}[^\n。，,]{{0,20}}?(?:當下|今日|今天|趨勢|快速發展|蓬勃發展)|(?:rapid|recent)\s+(?:advances?|advancements?|development|rise|growth|evolution)\s+(?:of|in)\s+(?:{_AI}|artificial\s+intelligence)|"
+                      # 「AI-generated images」「Declare any AI use」「Use of AI tools must be disclosed」
+                      r"\bAI[- ](?:generated|assisted|transformed|created|made|enhanced|altered|edited)\b[^.\n]{0,40}?\b(?:image|photo|picture|art|illustration|editing|content|text|work|submission|entr(?:y|ies)|material|music|video|writing|essay)\w*|"
+                      r"\b(?:use|usage) of (?:generative |any )?AI(?: tools?)?(?=\s*(?:[.,;)\n]|$|is\b|are\b|must\b|should\b|may\b|or\b|to (?:generate|create|write|produce)|in (?:your|the|any|this) (?:submission|entry|work|essay|application)))|"
+                      r"\bAI (?:use|usage|entries|policy|detection|detectors?|statement|declaration|disclosure)\b|\b(?:declare|disclose|declaration|disclosure)\b[^.\n]{0,30}\bAI\b|\bwithout (?:the (?:use|help) of )?(?:generative )?AI\b", re.I)
 # 「參賽類別：包裝設計｜機電工程設計｜AI 運用」：明寫的類別提到一次就夠；「電機工程系」是科系，不算。
 _TRACK = re.compile(r"(?:機電|機械|電機|電子|航太|材料|土木)(?:工程)?(?:設計|應用|創作)?(?:類|組(?!件|裝|成|合|織))|(?:機電|機械|電機|航太)工程(?:設計|應用|創作)")
 _SKILL = re.compile(r"技能競賽|實務專題|專題製作|專題實作|\S{0,4}創意實作")
@@ -355,6 +368,8 @@ def classify(title: str, text: str = "", hints: tuple[str, ...] = (), organizer:
     if _DRAWN_EN.search(title):  # 連平台預設的「黑客松」也不採用
         return []
     if _PHOTO.search(title) or _DRAWN.search(title) and not re.search(r"黑客松|駭客松|hackathon", title, re.I):  # 空拍攝影比賽不是無人機技術競賽，太空繪畫比賽也不是太空競賽
+        return list(hints)
+    if not any(p.search(title) for k, p in _PATTERNS.items() if k not in ("ai", "corporate")) and for_artists(text):
         return list(hints)
     if intro := _intro(text):
         text = _TOOL.sub(" ", intro)
