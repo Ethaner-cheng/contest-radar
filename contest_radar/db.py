@@ -53,10 +53,10 @@ KEEP_CLOSED = 60       # 一般競賽截止後保留的天數
 KEEP_RECURRING = 550   # 例行競賽保留約 18 個月，足以等到下一屆
 _READ = ("web", "societies", "bhuntr", "contestwatchers")   # 日期是從網頁內文讀出來的，不是平台給的
 _BY_PLATFORM = re.compile(r"Submission period:|平台標示截止日")   # 平台自己標的截止日；其餘平台只給活動日期
-SAME_ROUND = 60        # 「115學年度」與「2027」兩種寫法的截止日相差在這幾天內，才是同一場
+SAME_ROUND = 31        # 「115學年度」與「2027」兩種寫法的截止日相差在這幾天內，才是同一場
 NEXT_EDITION = 180    # 截止日相差超過這個天數就視為不同屆；差幾天多半是延長報名
 KEEP_UNDATED = 180     # 沒有任何日期、也很久沒再搜到的競賽
-RULES = 14             # 比對名稱的規則改了就加一，舊資料會重新合併一次
+RULES = 15             # 比對名稱的規則改了就加一，舊資料會重新合併一次
 _SOCIAL = {"youtube", "facebook", "instagram", "threads", "x", "bluesky"}
 _NEWEST = "deadline DESC, year DESC, id"  # 沒寫年份的網頁可能符合好幾屆，歸到最新的一屆
 TOPICAL = {"devpost", "mlh", "ctftime", "drivendata", "luma"}  # 只收黑客松、資安或資料競賽的來源，領域由平台決定
@@ -750,7 +750,7 @@ def _one_edition(a, b) -> bool:
         return False
     day = lambda r: r["deadline"] or (r["event_start"] if "event_start" in r.keys() else None)  # noqa: E731
     here, there = day(a), day(b)
-    if there:  # 兩邊都有日期、卻差了兩個月以上：是同一個學年裡秋天一場、春天一場
+    if there:  # 兩邊都有日期、卻差了一個月以上：是同一個學年裡秋天一場、春天一場
         near = not here or abs((date.fromisoformat(here) - date.fromisoformat(there)).days) <= SAME_ROUND
         return near and f"{begins}-08-01" <= there <= f"{begins + 1}-07-31" and b["year"] in (begins, begins + 1)
     # 寫年份的那一筆還沒公布日期：學年度那一場還沒截止，說的才是同一場；已經截止了，就是下一屆
@@ -759,7 +759,8 @@ def _one_edition(a, b) -> bool:
 
 def same_event(a, b) -> bool:
     """名稱相同，而且不是不同單位、組別或地點，也不是相隔半年以上的另一屆。"""
-    if _one_edition(a, b):
+    common = topic_only(a["norm"]) or topic_only(b["norm"])
+    if _one_edition(a, b) and not (common and hosts_differ(a, b) is None):  # 「115學年度專題製作競賽」「2027專題製作競賽」：很多學校都辦，不知道主辦是誰就不併
         a = {**dict(a), "year": b["year"]}
     if not same_contest(a["norm"], a["year"], b["norm"], b["year"]) and not same_brand(a, b) and not linked(a, b):
         return False
@@ -767,7 +768,7 @@ def same_event(a, b) -> bool:
         return False
     if a["deadline"] and b["deadline"] and abs((date.fromisoformat(a["deadline"]) - date.fromisoformat(b["deadline"])).days) > NEXT_EDITION:
         return False
-    return not ((topic_only(a["norm"]) or topic_only(b["norm"])) and hosts_differ(a, b))
+    return not (common and hosts_differ(a, b))
 
 
 def succeeds(a, b) -> bool:
@@ -1013,8 +1014,8 @@ class Database:
                 # 平台寫明的日期比較可靠；官網常常還放著去年的
                 given = x.source in _READ and not x.ai and (at := c.execute("SELECT source FROM links WHERE url=?", (url,)).fetchone()) and at["source"] not in _READ
                 due, quote = row["deadline"], row["deadline_quote"]
-                # 平台沒給截止日、那一天是從網頁讀的，或平台給的已經過了：網頁現在寫得比較晚，就是延長了，或換成下一屆
-                later = x.deadline and due and iso(x.deadline) > due and (due < today or not _BY_PLATFORM.match(quote or ""))
+                # 平台沒給截止日、那一天本來就是從網頁讀的：以網頁現在寫的為準，早了半年以上的除外（還放著去年的）。平台給的已經過了，網頁寫得比較晚：延長了，或換成下一屆
+                later = x.deadline and due and (iso(x.deadline) > due and due < today or not _BY_PLATFORM.match(quote or "") and (date.fromisoformat(due) - x.deadline).days < 180)
                 if x.deadline and (same_page and (not given or later) or not due):
                     due, quote = iso(x.deadline), x.deadline_quote
                 quote = quote or x.deadline_quote

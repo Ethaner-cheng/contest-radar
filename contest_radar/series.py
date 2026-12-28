@@ -22,7 +22,10 @@ _EDITION_EN = re.compile(rf"(?<![A-Za-z]){_NTH_EN} (?:edition|in (?:the|a|its) (
 # 「5th year of the challenge」「5th Year of ARC」（ARC 是這場的縮寫）；「3rd year of study」說的是參賽者
 _YEAR_OF = re.compile(rf"(?<![A-Za-z]){_NTH_EN} year of (?:(?:the|our|this) )?(?:(?P<what>{_CONTEST_EN})(?![A-Za-z])|(?P<short>(?-i:[A-Z]{{3,8}}))(?![A-Za-z]))", re.I)
 _BOOK = re.compile(r"manual|code|standard|handbook|textbook|isbn|specification", re.I)
-_EDITION = re.compile(r"本屆|下一?[屆届]|本届|今年度?的?(?:競賽|比賽|賽事)|(?:this|next) year['’]s " + _CONTEST_EN, re.I)
+_EDITION = re.compile(r"本屆|下一?[屆届]|本届|今年度?的?(?:競賽|比賽|賽事)|明年再[見會]|(?:this|next) year['’]s " + _CONTEST_EN + r"|\b(?:the|our) next (?:edition|contest|competition|hackathon)\b|\bsee you (?:again )?next year\b", re.I)
+
+
+AGAIN = re.compile(r"明年再[見會]|\b(?:the|our) next (?:edition|contest|competition|hackathon)\b|\bsee you (?:again )?next year\b", re.I)   # 只說還會再辦，沒說這一屆還收不收
 
 
 _ABOUT = re.compile(r"賽|競|徵件|徵選|黑客松|駭客松|獎|評選|組隊|隊伍|舉辦|辦理")

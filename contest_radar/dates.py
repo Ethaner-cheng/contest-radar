@@ -56,8 +56,15 @@ _RANGE = re.compile(r"^(?:\s*\d{1,2}:\d{2}(?::\d{2})?\s*UTC[+-]\d{1,2}:\d{2})?[\
 
 
 # 「報名延長至 1 月 15 日」：延長後的日期取代原本的截止日。
-_EXTENDED = re.compile(r"(?<!展覽)(?<!活動)(?<!計畫)(?<!展期)(?<!比賽)(?<!競賽)(?<!賽事)(?:延長|展延|延期|順延|延後|延(?=[至到]))(?:報名|收件|徵件|投稿|期限|時間|日期|截止|日)*\s*(?:至|到|為|:)|\bextended (?:to|until|till|through)|\bextended (?:registration |submission |application )?deadline\s*:?", re.I)
-_OTHER_EVENT = re.compile(r"(?:說明會|講座|課程|工作坊|[初複決]賽|頒獎(?:典禮)?|workshop|webinar|(?<!hackathon )(?<!competition )(?<!contest )(?<!challenge )session|ceremony)(?:日期|時間)?\s*(?:將|已|因故|has been|is|was)?[\s(•*–—-]*$", re.I)  # 延期的是說明會，不是報名
+_EXTENDED = re.compile(r"(?<!展覽)(?<!活動)(?<!計畫)(?<!展期)(?<!比賽)(?<!競賽)(?<!賽事)(?:延長|展延|延期|順延|延後|延(?=[至到]))(?:報名|收件|徵件|投稿|期限|時間|日期|截止|日)*\s*(?:至|到|為|:)|\bextended (?:to|until|till|through)|\bextended (?:registration |submission |application )?deadline\s*:?|"
+                       r"\b(?:new|revised|updated) (?:registration |submission |application |entry )?deadline\s*(?:is\b|:|[–—-])|(?:(?<=\n)|^)\W{0,4}new\W{0,3}:|(?<!更)新的?(?:報名|收件|徵件|投稿|繳件)?(?:截止(?:日期?|時間)?|期限)\s*(?:為|是|:)|(?:改|變更|調整|修正)(?:為|至|到)(?=[^\S\n]?(?:\d|民國))", re.I)
+_ALONE = re.compile(r"[ \-–—*•(]*(?:(?:now|further|has been|is|been) ?)*[ \-–—*•(]*", re.I)  # 「Now extended to …」自成一行
+_DAY_TAIL = re.compile(r"\s*(?:\([^)\n]{1,6}\))?\s*(?:(?:[上下中]午|晚[上間])?\s*\d{1,2}[:時點]\d{0,2}分?)?\s*(?:截?止|前)?[\s,，、;；(]*")  # 日期後面的「(五) 17:00止」
+_PUT_OFF = re.compile(rf"{_DAY_TAIL.pattern}(?:(?:現|已|再次?|並|將|因故|now|has been|and|was)\s*)*", re.I)
+_CHEAPER = re.compile(r"早鳥|早鸟|early[- ]?bird|優惠|优惠|折扣|discount", re.I)
+_OTHER_EVENT = re.compile(r"(?:(?:比賽|競賽|賽事|活動|展覽|大會|舉辦)(?=日期|時間)|說明會|講座|課程|工作坊|[初複決]賽|頒獎(?:典禮)?|workshop|webinar|(?<!hackathon )(?<!competition )(?<!contest )(?<!challenge )session|ceremony)(?:日期|時間)?\s*(?:將|已|因故|has been|is|was)?[\s(•*–—-]*$", re.I)  # 延期的是說明會，不是報名
+_MOVED = re.compile(r"(?:報名|徵件|收件|投稿|繳件|交件|送件|徵稿|申請|作品|繳交|上傳)\S{0,4}(?:截止|期限|期間)\S{0,3}$|截止(?:日期?|時間)?$|(?<!開放)(?<!開始)(?:報名|徵件|收件|投稿|繳件|交件|送件|徵稿|申請)(?:時間|日期|日)?$")  # 「調整為」「改為」前面寫著這些，改的才是截止日
+_NOT_MOVED = re.compile(r"補[件正繳]|退[費件]|維護|開[放始]")
 _ENTRY = re.compile(r"即日[起期]|enroll|報名|徵件|收件|繳件|投稿|送件|申請|截止|deadline|regist|submi|appl(?:y|ic)|entr(?:y|ies)|\bdue\b|closes?\b", re.I)
 _SPAN = re.compile(r"\b(?:registration|applications?|submissions?)(?: (?:dates?|period|window|phase|open(?:s|ing)?))?\s*:?\s*$", re.I)
 # 「8月28日(五)至9月17日(四)開放報名」：前面沒有標籤，期間寫完才說是報名
@@ -139,7 +146,15 @@ _PRE = re.compile(r"pre-?registration", re.I)
 _EXTRA_STEP = re.compile(r"\boptional pre-?registration", re.I)
 _OPTIONAL = re.compile(r"\b(?:optional|non-?binding)[^\n.]{0,24}$", re.I)  # 「The optional pre-registration window closed on …」之後仍可報名
 _OPTIONAL_AFTER = re.compile(r"\s*\((?:optional|non-?binding)(?:[,;]? (?:but|and|though) [a-z ]{0,30})?\)", re.I)  # 「(optional kit order included)」說的是別的
-_EARLY_LABEL = re.compile(r"\bearly\b[^\n.。,;\d]{0,40}$", re.I)  # 「Early registration deadline: 」
+_NOT_BIRD = r"(?![ -]?(?:stage|career|childhood|years?|learning|education|phase|access|modern|warning|detection|intervention|adopter|decision)|[^\n]{0,12}(?:sold out|ended|is over|closed|full\b))"  # 「early-stage startups」「Early Childhood Education」
+_EARLY_LABEL = re.compile(rf"(?<!register )(?<!apply )(?<!submit )(?<!enter )(?<!sign up )(?<!as )\bearly\b{_NOT_BIRD}[^\n.。,;!?\d]{{0,40}}$", re.I)  # 「Early registration deadline: 」
+_EARLY_ONLY = re.compile(rf"(?:{_EARLY.pattern})(?!\S{{0,3}}(?:一般|正式))", re.I)  # 「早鳥及一般報名截止」說的是全部
+_BIRD = rf"(?:早鳥|早鸟)(?!\S{{0,3}}(?:一般|正式)|\S{{0,6}}(?:額滿|結束|停止))(?:[^\n,，。;；!！?？、\d]|\d[\d,]*\s*(?:元|折|%)){{0,14}}|(?<![a-z])(?<!register )(?<!apply )(?<!submit )(?<!enter )(?<!sign up )(?<!as )early(?![a-z]){_NOT_BIRD}[^\n.。,;:!?\d]{{0,40}}"
+_EARLY_TITLE = re.compile(rf"(?:{_BIRD})[:：|｜]?[^\S\n]*$", re.I)  # 「早鳥報名期間」「早鳥優惠報名時間：」緊接在標籤、期間或日期的前面
+_SINCE = re.compile(r"即日[起期]?|[自從由至到]|\b(?:from|until|till|by|on)\b", re.I)
+_NOT_THE_END = re.compile(r"更新|發[布佈]|公告|刊登|張貼|說明會|起|開始|開放|\b(?:updated|posted|published|from|opens?|begins?|starts?|session|webinar)\b", re.I)   # 刊登日、「12/21 起一般報名」過了，不表示辦完了
+_REGULAR = re.compile(r"[,，。;；][^\d\n]*?(?:一般|正式|報名|截止|\b(?:regular|standard|general)\b)", re.I)   # 「早鳥已截止，一般報名至」
+_EARLY_ABOVE = re.compile(rf"\n[^\w\n]{{0,4}}(?:{_BIRD})[:：|｜]?\s*\n\s*$", re.I)  # 自成一行的「早鳥優惠」才是下一行的標題；「報名費500元，提供早鳥優惠」不是
 _BEGINNING = re.compile(r"\b(?:begin|start|open|launch|commence)|開始|開放|啟動", re.I)
 _BEGINNING_AFTER = re.compile(r"\s*(?:period\s+|window\s+)?(?:opens?\b|begins?\b|starts?\b|開始|開放|啟動)", re.I)
 _NOT_ENTRY = re.compile(r"執行|計[畫劃]|活動|展|補助|課程|培訓|效期|有效|決賽|比賽|event|project|program", re.I)
@@ -152,9 +167,12 @@ _ADJOINS_EN = re.compile(rf"\s*\(?(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\.?)?\
 _OPENS = re.compile(rf"{_CLOCK}\s*(?:(?:registrations?|applications?|submissions?|entries)\s+)?opens?\b", re.I)
 _SAME_MONTH = re.compile(r"\s*[-–—~]?\s*")
 _ISSUED = re.compile(r"發[布佈]|更新|published|posted|updated", re.I)
+# 「報名截止（更新）：」「deadline has been updated to」：截止日改過了；「更新日期：」才是刊登日
+_RENEWED = re.compile(r"(?:日期?|時間)?[^\S\n]*[(（\[【–—-]?[^\S\n]*(?:(?:已|最新)?更新(?![日時於])|(?:(?:has|have|is) )?(?:been )?updated\b(?! (?:on|at)\b))", re.I)
 _BEGINS = re.compile(r"(?:(?:開始|開放|啟動)(?:報名|徵件|收件|投稿|日期|時間|日)*\s*(?:\([^)\n]*\))?\s*[|:：]?\s*(?:自|從)?\s*|說明會[^\n。,，]{0,8})$")
 _STARTS = re.compile(r"[^\S\n]*(?:\([^)]{1,3}\))?[^\S\n]*(?:(?:上午|下午|中午)?\s*\d{1,2}[:：時]\d{0,2}分?)?[^\S\n]*開始|"  # 下一行的「開始報名」是另一個項目
                      r"\s*(?:\([^)]{1,3}\))?\s*(?:(?:上午|下午|中午)?\s*\d{1,2}[:：時]\d{0,2}分?)?\s*(?:起(?!\s*(?:至|到|~|-))|(?:through|until|till|to|onwards?)\b)")
+_START_FIELD = re.compile(r"(?:開始|開放|起始|啟動)(?:線上|網路|接受|受理)?\s?(?:報名|徵件|收件|投稿|徵稿|申請)(?:日期|時間|時程)$")
 # 「須至 116 年 9 月 30 日止維持在學身分」是參賽資格
 _STATUS = re.compile(r"在學|學籍|學生身[分份]|年滿|未滿|出生|有效|效期|保留|保存|採認")
 _PAPERWORK = re.compile(r"單據|簽收|核銷|領獎|領取|領款|匯款|憑證|放棄領|完賽|參賽經費|授權|(?:更換|更改|變更|異動)(?:隊員|成員|組員|隊伍|團隊|指導|報名資料)|退費|退賽|取消報名")
@@ -215,10 +233,15 @@ def main_part(text: str) -> str:
     return text
 
 
+_LAST_CALL = re.compile(r"\bfinal (?=(?:registration|application|entry)\b)", re.I)  # 「Final registration deadline」是早鳥、一般之後的最後一段報名，不是決賽
+
+
 def _later_stage(text: str, dates: list[Found], at: int) -> bool:
     """at 之前的那一小段（前一個日期或標點之後）是否在講決賽、公布名單等。"""
     k = bisect_right(dates, at, key=lambda f: f.end)
     begin = max(at - 30, 0, dates[k - 1].end if k else 0)
+    if _LAST_CALL.match(text, max(0, at - 6)):
+        at -= 6
     return bool(_LATER_STAGE.search(re.split(r"[\n,，。;；、）]|\.\s", text[begin:at])[-1]))
 
 
@@ -255,17 +278,45 @@ _ENTER = r"(?:報名|徵件|收件|投稿)"
 _FROM_WHEN = re.compile(rf"(?:開始|開放|啟動|開跑|即日[起期]|opens?){_ENTER}?$", re.I)
 _ENTRIES = r"(?:registrations?|applications?|submissions?|entries)"
 _EVENT = r"(?:challenge|competition|contest|hackathon)"
-_STILL_OPEN = re.compile(r"(?:報名|徵件|收件|投稿|受理)(?:進行)?中|額滿(?:為止|截止|即止)|名額有限|即日[起期]|隨時歡迎|開跑|隨到隨審|敬請期待|"
-                         r"(?:開放|歡迎|受理|接受|踴躍|熱烈|線上|立即|我要|隨時(?:都|皆|均)?(?:可以?)?|現正|正在|持續|全年度?(?:都|皆|均)?可?)(?:報名|投稿|徵件|收件|參賽|招募|組隊)|"
-                         rf"開始{_ENTER}|{_ENTER}[^\n。,;\d截止]{{0,6}}(?:開始|開放|啟動)|{_ENTER}[^\n。]{{0,6}}明年|(?:\d{{1,2}}\s?日|\d/\d{{1,2}}\s?起|[上中下]旬|月初|月底)起?(?:開始|開放)?{_ENTER}(?!\s?截止)|"
-                         rf"{_ENTER}(?:時間|期限|期間|日期)?\s?:?\s?(?:至|到)[^\n。\d]{{1,6}}[底初旬]|{_ENTER}(?:時間|期限|期間|日期|資訊|辦法)\s?:?\s?(?:將於)?(?:即將|近期|尚未|待)公[布佈告]|"
+_STILL_OPEN = re.compile(r"(?:報名|徵件|收件|投稿|受理|投件|徵稿|徵選|募集|招募)(?:進行)?中(?![心獎])|額滿(?:為止|截止|即止|即?停止)|至額滿|報滿為止|先到先得|名額有限|尚有名額|(?:尚未|還沒有?)(?:額滿|截止)|籌備中|開放中|從速報名|報名從速|(?:招募|徵求)[^\n。,;中]{0,8}中(?!心)|熱烈徵求|不限期|隨時受理|新(?:年度|一?[屆届])[^\n。]{0,10}(?:公[布佈告]|開始|啟動)|即日[起期]|隨時歡迎|開跑|隨到隨[審收評辦]|"
+                         r"敬請(?:持續)?(?:期待|關注|鎖定)|敬請(?:持續)?留意(?=[^\n。]{0,12}(?:公告|官網|網[站頁]|報名|消息|下一?[屆届]|粉絲))|(?<!授權)(?<!永久)(?:不設|沒有|無)(?:報名|收件|投稿|徵件)?(?:截止|期限)(?![^\n。]{0,6}(?:授權|使用|公開))|不限(?:報名|收件|投稿|徵件)(?:期限|時間)|(?:常年|長期|終年|整年|不定期|每[季月週])[^\n。,;]{0,3}(?:徵件|收件|受理|招募|徵稿|評選)|"
+                         r"(?:開放|歡迎|受理|接受|踴躍|熱烈|線上|立即|我要|[點按]此|前往|隨時(?:都|皆|均)?(?:可以?)?|現正|正在|持續|全年度?(?:都|皆|均)?可?|(?<![體表呈展出實發])現在就?|立刻|馬上|快來|趕快|趕緊)(?:報名|投稿|徵件|收件|投件|參賽|招募|組隊)|"
+                         rf"[仍尚還](?:在|可以?|能|接受|受理|開放|持續){{1,2}}{_ENTER}|歡迎[^\n。,;]{{0,16}}報名|"
+                         r"(?:[春夏秋冬]季|下[一半][季場回])賽?(?:(?![得獲]獎)[^\n。]){0,16}(?:即將|搶先|開始|展開|啟動|登場|公[布佈告])|(?<![展禮會營])即將(?:開始|展開|登場|開放|啟動)|陸續公[布佈告]|搶先公開|"
+                         rf"開始{_ENTER}|{_ENTER}[^\n。,;\d截止]{{0,6}}(?:開始|開放|啟動)|{_ENTER}[^\n。]{{0,6}}明年|{_ENTER}[^\n。,;\d截止]{{0,4}}延長|(?:\d{{1,2}}\s?日|\d/\d{{1,2}}\s?起|[上中下]旬|月初|月底)起?(?:開始|開放)?{_ENTER}(?!\s?截止)|"
+                         rf"{_ENTER}(?:時間|期限|期間|日期)?\s?:?\s?(?:至|到)[^\n。\d]{{1,6}}[底初旬末前]|{_ENTER}(?:時間|期限|期間|日期|資訊|辦法)\s?:?\s?(?:將於?|會|即將|近期|尚未|待|另行?|陸續){{1,2}}[^\n。,;\d]{{0,6}}(?:公[布佈告]|通知)|"
                          rf"\b{_ENTRIES}\b[^.\n]{{0,30}}\b(?:is|are|now)\b[^.\n]{{0,12}}\bopen\b|(?<!when )\b{_ENTRIES}(?: (?:for|to) [^.\n]{{3,40}}?)?:? opens?\b|\b{_ENTRIES} closes? (?:in|at|by) [^.\n\d]{{3,24}}(?=[.\n]|$)|"
                          rf"\b{_ENTRIES} (?:is|are) due\b|\bnow (?:accepting|open)\b|\baccepting {_ENTRIES}|\baccepted continuously\b|\bopen (?:for|to) (?:all |new )?(?:{_ENTRIES}|entrants|teams)\b|"
-                         rf"\b(?:apply|register|enter|submit|sign up) (?:now|here|today|your team)\b(?! ?\(closed)|(?<!period to )\bsubmit your (?:entry|team|design|video|proposal|solution|idea)\b|\bsign up to (?:compete|participate|enter|join)\b|\bjoin the {_EVENT}\b|"
-                         rf"\bcalls? for\b[^.\n]{{0,60}}\b(?:is|are) (?:now )?open\b|\brolling basis\b|\bongoing basis\b|\b(?:all )?year[- ]round\b|\ball year\b|\bno deadline\b|\buntil\b[^.\n]{{0,30}}\b(?:filled|full)\b|"
-                         rf"\b(?:appl(?:y|ied|ications?)|submi\w+|regist\w+|enter(?:ed)?|entr(?:y|ies)|join (?:the )?{_EVENT})\b[^.\n]{{0,40}}\bat any time\b|"
+                         rf"(?<!how to )\b(?:apply|register|enter|submit|sign up) (?:now|here|today|your team)\b(?! ?\(closed)|(?<!period to )\bsubmit your (?:entry|team|design|video|proposal|solution|idea)\b|\bjoin the {_EVENT}\b|"
+                         rf"\b{_ENTRIES} (?:begins?|starts?) (?:in(?! the (?!spring|summer|fall|autumn|winter|new\b))|this|next)\b|\bongoing {_EVENT}\b|\b{_EVENT} is ongoing\b|\bopen-ended (?:entr|submission|registration|deadline|call)|\bnew {_EVENT}s?\b[^.\n]{{0,12}}\bevery (?:week|month|quarter)\b|"
+                         r"(?<!may )(?<!must )(?<!should )(?<!can )(?<!could )(?<!how to )(?<!to )\b(?:register|sign up) (?:to (?:compete|participate|enter|join)|(?:a|your) team)\b(?! of\b)|\b(?:currently|still) (?:being )?(?:accept(?:ed|ing)|open|recruiting)\b|\balways open\b|\bremains? open\b(?! for \w+ (?:hour|minute|day))|\bstatus: ?open\b|"
+                         rf"\b(?:open|start|begin|launch)(?:s|es|n?ing)? soon\b|\b(?:{_ENTRIES}|{_EVENT}|season|portal) will (?:re)?open\b(?! (?:at|from) \d{{1,2}}(?::\d\d)? ?[ap]\.?m)|\b(?:track|division|category)(?: is (?:now |still )?| now | still )open\b(?! to\b)|(?<=[a-z] )(?:track|division|category): ?open\b(?! to\b)|\b(?:track|division|category) open (?:until|till|through)\b|\bregistration (?:is |still )?available\b(?! (?:at|in|from) the\b)|\bwait(?:ing)?[- ]?list (?:is )?(?:now )?open\b|"
+                         r"\blate registration (?:is |now )?(?:open|available|until|through|ends|closes)\b(?! (?:at )?\d{1,2}(?::\d\d)? ?[ap]\.?m)|(?<!ceremony )(?<!award )(?<!awards )(?<!exhibition )\b(?:dates?|deadlines?|schedule|timeline) (?:(?:is|are) )?(?:to be (?:announced|confirmed|determined)|tb[acd])\b|"
+                         rf"\bcalls? for\b[^.\n]{{0,60}}\b(?:is|are) (?:now )?open\b|\brolling basis\b|\bongoing basis\b|\b(?:all )?year[- ]round\b|\ball year\b|\bno (?:\w+ ){{0,2}}(?:deadline|closing date)\b|\buntil\b[^.\n]{{0,30}}\b(?:filled|full)\b|"
+                         rf"\b(?:appl(?:y|ied|ications?)|submi\w+|regist\w+|enter(?:ed)?|entr(?:y|ies)|join (?:the )?{_EVENT})\b(?![^.\n]{{0,30}}\bquestions?\b)[^.\n]{{0,40}}\b(?:at )?any ?time\b|"
+                         r"\b(?:accept(?:ed|ing)?|submit|apply|enter|register|open)\b[^.\n]{0,24}\bthroughout the (?:year|season)\b|"
                          rf"\bnext (?:submission |entry |application )?deadline\b|\b(?:registration|entry|application) form\b|\bcoming soon\b|\b(?:next|upcoming) (?:{_EVENT}|edition|season|round) (?:starts|begins|opens|will (?:start|begin|open|be held|take place))\b|"
                          r"\b(?:phase|round|stage) (?:\d|two|three|ii|iii) (?:is (?:now )?open|opens|will open|begins|starts)\b", re.I)
+# 「不再受理報名」「We are not currently accepting applications」；「not yet open」是還沒開始
+_NO_MORE = re.compile(r"(?:不再|停止|恕不|不予|暫不)(?:接受|受理|開放)?$|(?<!why )\b(?:not(?! yet)|no longer)\b[^.!?:;,\n]{0,14}$|n['’]t\b(?! (?:forget|miss|wait|delay|hesitate))[^.!?:;,\n]{0,14}$", re.I)
+
+
+_SHUT_NOW = re.compile(r"\b(?:no longer|not(?! yet))\b[^.\n]{0,12}\bopen$", re.I)   # 「Registration is no longer open」
+# 「2026 秋季賽競賽主題搶先公開，報名時程將陸續公布」：那一季過完了，就不是快開始了
+_SEASON = re.compile(r"(20\d\d)\s*年?\s?([春夏秋冬])季")
+_SOON = re.compile(r"[春夏秋冬]季|即將|陸續|搶先|敬請")
+_NEXT_SEASON = {"春": 6, "夏": 9, "秋": 12, "冬": 15}   # 下一季從幾月開始
+
+
+def _season_over(text: str, m: re.Match[str]) -> bool:
+    """這一則（前後三行之內）寫的是哪一年的哪一季，而且那一季已經過完了。"""
+    last = None
+    for last in _SEASON.finditer(text, max(0, m.start() - 400), m.end()):
+        pass
+    if last is None or text.count("\n", last.start(), m.start()) > 2 or (after := re.findall(r"[春夏秋冬](?=季)", text[last.end():m.end()])) and after[-1] != last[2]:  # 「感謝參與 2026 秋季賽，春季賽即將展開」說的是下一季
+        return False
+    month = _NEXT_SEASON[last[2]]
+    return date(int(last[1]) + (month > 12), (month - 1) % 12 + 1, 1) <= date.today()
 
 
 def still_open(text: str, since: date | None = None) -> bool:
@@ -273,8 +324,10 @@ def still_open(text: str, since: date | None = None) -> bool:
     for m in _STILL_OPEN.finditer(text):
         line, _, below = text[m.end():m.end() + 60].partition("\n")
         begin = max(text.rfind("\n", 0, m.start()) + 1, m.start() - 24)
+        if _NO_MORE.search(text[begin:m.start()]) or _SHUT_NOW.search(m[0]) and not re.match(r"\s*yet\b", line, re.I) or _SOON.match(m[0]) and _season_over(text, m):
+            continue
         found = [f.value for f in _dates_in(line) if f.start <= 24][:1] or [f.value for f in _dates_in(_STOP.split(text[begin:m.end()])[-1])][-1:]
-        if not found and _FROM_WHEN.search(m[0]) and not re.search(r"\w", line + text[begin:m.start()]):  # 時程表：日期自成一行，在下面或上面
+        if not found and ("延長" in m[0] or _FROM_WHEN.search(m[0]) and not re.search(r"\w", line + text[begin:m.start()])):  # 時程表、消息列表：日期自成一行，在下面或上面
             above = text[max(0, m.start() - 60):m.start()].rstrip().rsplit("\n", 1)[-1]
             found = [f.value for s in (below.split("\n")[0], above) if _cell(s) == "D" for f in _dates_in(s)]
         if not found or max(found) >= date.today() or since and max(found) > since:
@@ -296,9 +349,14 @@ _RESULTS_OUT = re.compile(_ALREADY + r"|\bhas been won by\b|\bwinners?['’]? an
                           r"恭喜(?!本[校系院所]|我[校系院])[^\n。]{0,12}[得獲]獎|[得獲]獎(?:名單)?(?:公告|公[布佈]|出爐|揭曉)|(?:^|\n)[^\n。,;]{0,30}[得獲]獎名單(?=[】》」\])]|[^\S\n]{0,3}(?:[-–—:|]|\n|$))", re.I)
 _NOT_OUT_YET = re.compile(r"將|預計|另行|核定|評定|決定|產生|選出|確認|方式|時間|日期|公[告布佈]後|揭曉後|於[^\n]{0,20}公[告布佈]|\b(?:after|once|when|until|before|if|as soon as)\b[^.\n]{0,40}\bwinners?\b", re.I)  # 競賽辦法在說明怎麼評選、公布以後的事
 # 初賽的名單、每個月或每一階段各公布一次的，不是整場結束了
-_PARTLY = re.compile(rf"[初複預區]賽|[初複]選|第\s*[一二三四五六\d]\s*(?:階段|[季梯波輪期])|[上下]半年|(?:\d{{1,2}}|[一二三四五六七八九十]{{1,2}})\s*月份?\s*(?:[得獲]獎|優勝)|\b(?:phase|round|stage|week|quarter|month)\b|\bmonthly\b|(?<![a-z]){_MON} (?:\d{{4}} )?winners?\b", re.I)
+_PARTLY = re.compile(rf"[初複預區]賽|[初複]選|第\s*[一二三四五六\d]\s*(?:階段|[季梯波輪期])|第\s*[一二三四五六七八九十\d]{{1,3}}\s*[週周回場次]|[上下]半年|[春夏秋冬]季|[本上每][週周月季]|[北中南東]區(?!域|\S{{0,4}}(?:局|署|處|所|中心|公司|辦公室|分會|校區))|(?:資格|熱身|校內)賽|"
+                     rf"早鳥|抽獎|摸彩|問卷|滿意度|票選|人氣獎|(?:logo|標誌|吉祥物|標語|口號|海報)\S{{0,2}}徵選|(?<![a-z\d])q[1-4](?![a-z\d])|\b(?:spring|summer|fall|autumn|winter|regional|qualif\w+)\b|(?:\d{{1,2}}|[一二三四五六七八九十]{{1,2}})\s*月份?\s*(?:[得獲]獎|優勝)|\b(?:phase|round|stage|week|quarter|month)\b|\bmonthly\b|(?<![a-z]){_MON} (?:\d{{4}} )?winners?\b", re.I)
+_EARLIER_STAGE = re.compile(r"[初複預區]賽|[初複]選")
 _STOP = re.compile(r"[。;!?]|\.\s")
-_REVEALED = re.compile(r"[屆届][^\n。]{0,4}揭曉")
+_REVEALED = re.compile(r"[屆届](?![^\n。]{0,4}(?:[主賽命議]題|題目|評審|獎[金項]|日期|時程|地點))[^\n。]{0,4}揭曉")   # 「第11屆主題揭曉」是在徵件
+# 公布得獎者之後才出現的這些，是下一屆的
+_NEW_CALL = re.compile(r"說明會|(?:簡章|辦法|[主賽]題|題目|規則)\s?(?:公[告布佈]|發[布佈]|上線|出爐)|(?:公[告布佈]|發[布佈])[^\n。]{0,8}(?:簡章|辦法|[主賽]題|題目|規則)|\bregistrations? (?:opened|opens|started|begins)\b|\bcall for (?:entries|teams|submissions|proposals)\b", re.I)
+_FOR_WINNERS = re.compile(r"[得獲]獎|入[選圍]|錄取|晉級|行前|領獎|輔導|出國|培訓|參展")   # 公布名單以後辦給得獎者的說明會
 _WON_BY = re.compile(r"\bhas been won by\b", re.I)
 _WINNER = re.compile(r"特優|優等|佳作|[冠亞季]軍|第一名|[金銀銅]牌|頒獎|\b(?:won|wins|first (?:prize|place)|winners?)\b", re.I)
 _REVISED = re.compile(r"更新|修[訂正改]|通過|生效|實施|核備|\b(?:updated?|revised|effective|amended|modified)\b", re.I)  # 競賽辦法是哪一天改的
@@ -311,13 +369,43 @@ def editions(text: str) -> list[int]:
     return [small(m[1]) for m in _NTH_NO.finditer(text)]
 
 
+def _span(text: str) -> tuple[int, int] | None:
+    """文字裡寫的是哪一年：「114學年度」是 (2025, 2026)，「2025」是 (2025, 2025)。日期裡的年份不算。"""
+    text = undate(text)
+    if school := school_year(text):
+        return school, school + 1
+    return (year, year) if (year := latest_year(text)) else None
+
+
+def _before(a: tuple[int, int] | None, b: tuple[int, int] | None) -> bool:
+    """a 是不是比 b 早的一屆。「114學年度」和「2026」可能是同一屆。"""
+    return bool(a and b) and (a[1] < b[0] or a[0] < a[1] and b[0] < b[1] and a[0] < b[0])
+
+
+def _of_a_part(line: str, title: str) -> bool:
+    """只公布了一部分：初賽、北區、第三週的名單。名稱裡本來就有的「北區」「第12回」不算。"""
+    return any(_EARLIER_STAGE.match(m[0]) or m[0].lower() not in title.lower() for m in _PARTLY.finditer(line))
+
+
+def _new_call(said: str) -> bool:
+    """日期旁邊寫著新一屆的說明會、簡章公告。"""
+    return any(_NEW_CALL.search(s) and not ("說明會" in s and _FOR_WINNERS.search(s)) for s in said.split("\n"))
+
+
+def _says_beside(text: str, f: Found) -> str:
+    """日期那一行；日期自成一行的，加上前後各一行。"""
+    a, b = text.rfind("\n", 0, f.start) + 1, text.find("\n", f.end)
+    b = len(text) if b < 0 else b
+    return text[a:b] if _cell(text[a:b]) != "D" else "\n".join((text[max(0, a - 60):a].rstrip().rsplit("\n", 1)[-1], text[b:b + 60].lstrip().split("\n", 1)[0]))
+
+
 def results_out(text: str, title: str = "") -> date | None:
     """網頁已公布這一屆的得獎者，之後也沒有別的日子、沒說還在報名：回傳頁面上最晚的日期。
 
     要看得出真的公布了：同一行或緊鄰的一行寫著哪一天，或寫明是哪一年、第幾屆的。選單上的「得獎名單」、去年的、分階段公布的都不算。
     """
     text, title = main_part(normalize(text)), normalize(title)
-    today, ever = date.today(), 9999
+    today, ever, mine = date.today(), 9999, _span(title)
     said, when, seen, dates = [(title, ever)] if _REVEALED.search(title) else [], None, -1, None  # said 是（那一行, 哪一年的；看不出來是 ever）
     for m in _RESULTS_OUT.finditer(text):
         begin, end = text.rfind("\n", 0, m.start() + 1) + 1, text.find("\n", m.end())
@@ -330,7 +418,7 @@ def results_out(text: str, title: str = "") -> date | None:
             continue
         seen = begin
         line, above = text[begin:end], text[max(0, begin - 90):begin].rstrip().rsplit("\n", 1)[-1]
-        if _NOT_OUT_YET.search(line) and not re.search(_ALREADY, line) or _PARTLY.search(line) or _LAST_TIME.search(line) or len(above) <= 30 and _LAST_TIME.search(above):  # 「往屆成果／得獎名單」
+        if _NOT_OUT_YET.search(line) and not re.search(_ALREADY, line) or _of_a_part(line, title) or _LAST_TIME.search(line) or len(above) <= 30 and _LAST_TIME.search(above) or _before(_span(line), mine):  # 「往屆成果／得獎名單」；名稱寫115學年度，這裡是114的
             continue
         dates = find_dates(text) if dates is None else dates
         below = text[end:end + 90].lstrip().split("\n", 1)[0]
@@ -341,10 +429,16 @@ def results_out(text: str, title: str = "") -> date | None:
         elif (year := latest_year(undate(line))) and year <= today.year or editions(line) or _WON_BY.search(line):
             said.append((line, year or ever))
     lines = "\n".join(line for line, _ in said)
-    if not said or still_open(text, when) or _ORDINAL_NAME.search(title) and not editions(lines) and not latest_year(undate(lines)):  # 名稱寫第十一屆，那一則沒說是第幾屆的：多半是上一屆
+    year = max((y for _, y in said), default=ever)
+    since = when or (date(year, 12, 31) if year < ever else None)  # 只寫「2025得獎名單」：2026 年開始報名的是下一屆
+    if not said or still_open(text, since) or _ORDINAL_NAME.search(title) and not editions(lines) and not latest_year(undate(lines)):  # 名稱寫第十一屆，那一則沒說是第幾屆的：多半是上一屆
         return None
     last = max((f.value for f in dates or find_dates(text) if not _REVISED.search(text[max(text.rfind("\n", 0, f.start) + 1, f.start - 60):f.end + 12].split("\n")[0])), default=None)
-    if not last or (today - last).days <= RESULTS_OLD or max(year for _, year in said) < last.year - 1:  # 選單上「2023競賽得獎名單」，頁面在講 2026 年的
+    if not last or (today - last).days <= RESULTS_OLD or year < last.year - 1 or not when and year < last.year and last.month > (8 if "學年" in lines else 6):  # 選單上「2023競賽得獎名單」，頁面在講 2026 年的
+        return None
+    if not since and still_open(text, last - timedelta(1)):  # 「第10屆得獎名單」沒說是哪一年，頁面上最晚的日子是「開始報名」：在報名的是下一屆
+        return None
+    if any(f.value > (since or last - timedelta(1)) and _new_call(_says_beside(text, f)) for f in dates or find_dates(text)):
         return None
     words = set(re.findall(r"[a-z]{4,}", title.lower()))
     page = "\n".join([title] + [ln for ln in FOOTER.sub(" ", text).split("\n") if not _SENT_LATER.search(ln)
@@ -601,6 +695,21 @@ def undate(text: str) -> str:
     return _DATE.sub("|", text)
 
 
+_NOW_IS = re.compile(r"[\s)\]>→⇒:,、;~–—-]*(?:(?:已|現|再|又|並|因故)*(?:延長|展延|延期|順延|延後|延|改|變更|調整|更新|新)\S{0,8}?\s*[至到為:]?|(?:(?:has|have|been|is|now|new|further|final|deadline|date|extended|updated|changed|moved|revised|postponed|to|until|till)\W+)+)?[\s(:]*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?", re.I)
+
+
+def new_day_after(old: str, new: str) -> bool:
+    """old 是劃掉的字，new 是緊接在後面的：後面是不是寫了取代它的新日期。「延長至1/15」「報名截止：1/15」是；「初賽：1/20」是另一個項目。"""
+    old, new = normalize(old), normalize(new)
+    if not (was := [*_DATE.finditer(old)]) or not (now := _DATE.search(new)):
+        return False
+    before, after = (re.sub(r"[\W_]+", "", s) for s in (old[:was[0].start()], old[was[-1].end():]))
+    gap, said = new[:now.start()], re.sub(r"[\W_]+", "", new[now.end():now.end() + 40])
+    if len(before) > 1 and re.sub(r"[\W_]+", "", gap) == before:  # 同一個項目再寫一次
+        return True
+    return bool(_NOW_IS.fullmatch(gap)) and (len(after) < 2 or said.startswith(after))
+
+
 def find_dates(text: str, default_year: int | None = None, since: date | None = None, span: tuple[date, date] | None = None) -> list[Found]:
     """找出所有日期。
 
@@ -653,7 +762,7 @@ def find_dates(text: str, default_year: int | None = None, since: date | None = 
     # 標題寫「8 月 3 日報名截止」，下面的時程表才有「2026 年 08 月 03 日」
     out += [Found(date(next(iter(ys)), mo, d), a, b) for mo, d, a, b in unsaid if len(ys := years.get((mo, d), set())) == 1]
     out.sort(key=lambda f: f.start)
-    for mo, d, a, b in unsaid:  # 期間的另一端跟著同一年：「徵件時間:4月10日 – 7月10日」
+    for (mo, d, a, b), then in zip(unsaid, [*unsaid[1:], None]):  # 期間的另一端跟著同一年：「徵件時間:4月10日 – 7月10日」
         k = bisect_left(out, a, key=lambda f: f.start)
         if k < len(out) and out[k].start == a:
             continue
@@ -666,7 +775,9 @@ def find_dates(text: str, default_year: int | None = None, since: date | None = 
         elif k < len(out) and out[k].sure and out[k].start - b <= 120 and _is_final(text, out[k]):  # 「12月31日 報名截止／2027/2/20 決賽」：決賽之前最近的那一天
             near = out[k].value
             y = near.year - ((mo, d) > (near.month, near.day))
-            if not 7 <= (near.year - y) * 365 + (near.month - mo) * 30 + near.day - d <= 270:
+            if not 7 <= (near.year - y) * 365 + (near.month - mo) * 30 + near.day - d <= 270 or span and near < span[0]:  # 名稱寫 2027，決賽卻在 2025：那是往屆的
+                continue
+            if then and then[:2] < (mo, d) and _TO.fullmatch(text, b, then[2]) and (y + 1, *then[:2]) > (near.year, near.month, near.day):  # 「12月1日至1月31日」不會在 12/20 決賽
                 continue
         else:
             continue
@@ -695,6 +806,10 @@ _DAY_END = re.compile(r"\s*(?:\([^)]{1,3}\))?\s*(?:[~～–—-]|至|到)\s*(3[0
 _SHORT_END = re.compile(r"\s*(?:\([^)]{1,3}\))?\s*[~～–—-]\s*(1[0-2]|0?[1-9])\.(3[01]|[12]\d|0?[1-9])(?![\d.])(?!\s*[萬元%])")
 
 
+_NEXT_ITEM = re.compile(r"[^\S\n]*(?:\([^)\n]{1,6}\))?[^\S\n]*(?:[初複決][賽審選]|頒獎|比賽|競賽|公[布佈告]|評[審選]|成果|入圍|(?:semi-?)?finals?\b|demo\b|results?\b|awards?\b|winners?\b|judging\b)", re.I)  # 「報名截止 1/15 → 3/6 決賽」的箭頭是下一個項目
+_ARROW = re.compile(r"\s*(?:\([^)\n]{1,6}\))?[^\S\n]*(?:→|➔|➜|⇒|=>|->)[^\S\n]*")  # 「報名截止：2027/1/5 → 2027/1/15」
+
+
 def _range_end(text: str, dates: list[Found], i: int) -> Found:
     """若 dates[i] 是區間起點，回傳區間終點。跨年但沒寫年份的終點會補到隔年。"""
     # 「3月1日~31日」：終點只寫日。
@@ -712,6 +827,8 @@ def _range_end(text: str, dates: list[Found], i: int) -> Found:
                 pass
     if i + 1 < len(dates):
         cur, nxt = dates[i], dates[i + 1]
+        if nxt.value > cur.value and _ARROW.fullmatch(text, cur.end, nxt.start):
+            return cur if _NEXT_ITEM.match(text, nxt.end) else nxt
         m = _RANGE.match(text[cur.end:nxt.start])  # 只看兩個日期之間，否則會把「2022-10-17」裡的橫線當成「至」
         if m and cur.end + m.end() >= nxt.start - 6 and nxt.start - cur.end < 40:
             if nxt.value < cur.value:  # 跨年沒寫年份，或主辦忘了改年份（114年11月24日至112年12月12日）
@@ -730,7 +847,7 @@ def _range_end(text: str, dates: list[Found], i: int) -> Found:
 _FILLER = re.compile(r"[\W\d_]+|[上中下]午|午夜|凌晨|晚上|星期|禮拜|[週周一二三四五六日至到止起年月時點分]|"
                      r"(?<![a-z])(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|[ap]\.?m|noon|midnight|eastern|pacific|central|mountain|standard|daylight|local|time|"
                      r"utc|gmt|aoe|[ecmpj][sd]?t|cest|at|on|by|to|from|until)(?![a-z])", re.I)
-_VAGUE = re.compile(rf"(?:20\d\d\s*年\s*)?\d{{1,2}}\s*月(?:[上中下]旬|底|初)?|(?<![a-z])(?:early|mid|late)?[ -]?{_MON}(?![a-z])(?:,?\s*20\d\d)?|(?<![a-z])tb[ad](?![a-z])|待定|即日", re.I)
+_VAGUE = re.compile(rf"(?:20\d\d\s*年\s*)?\d{{1,2}}\s*月(?:[上中下]旬|底|初)?|(?<![a-z])(?:early|mid|late)?[ -]?{_MON}(?![a-z])(?:,?\s*20\d\d)?|(?<![a-z])(?:tb[acd]|to be (?:announced|confirmed|determined))(?![a-z])|待定|未定|即日|(?:另行|擇[期日]|待)(?:公[告布佈]|通知|舉[辦行])", re.I)
 _STAGE = re.compile(r"報名|徵件|收件|投稿|徵稿|繳[交件]|送件|申請|截止|開[始放跑幕]|啟動|說明會|[初複決][賽審選]|公[布佈告]|揭曉|頒獎|入圍|得獎|錄取|通知|結果|名單|比賽|競賽|國際賽|活動|展[覽出期]|成果展|工作坊|營|發表|評[審選]|面試|測驗|[集培]訓|輔導|寄發|"
                     r"regist|applica|submi|deadline|(?<![a-z])due(?![a-z])|open|clos|final|winner|announc|notif|kick|award|demo|judg|competition|contest|hackathon|workshop|session|ceremony|"
                     r"result|round|launch|releas|begin|start|(?<![a-z])ends?(?![a-z])|conference|presentation|qualif", re.I)
@@ -745,14 +862,26 @@ _FIELD = re.compile(r"(?:類型|類別|類組|種類|名稱|內容|性質|形式
 # 一定寫在日期前面的欄位名稱
 _DATE_NAME = re.compile(r"(?:刊登|張貼|發[布佈]|更新|公告|上架)(?:日期?|時間)|(?<![a-z])(?:event|posted|posting|published|updated|start|end) (?:dates?|on)(?![a-z])|(?<![a-z])(?:runs? from|held on|date posted)(?![a-z])|^\W*when\W*$", re.I)
 _PROSE = re.compile(r"[。;；!！?？]|[,，]\s*\S{6}|截止[後前]|公告|通知|消息|提醒|延長|展延|延[期後]|順延|(?-i:[a-z]{2}\. [A-Z])|(?<![a-z])(?:extended|soon|reminder|approach\w*|has|have|is|are|was|were|will|still)(?![a-z])", re.I)
+_ELSEWHERE = re.compile(r"(?:尚未|還沒有?|仍未)(?:截止|公[布佈告]|確定|決定)|(?:期限|時間|日期?|[止件稿])\s*[:：]?\s*(?:[請詳]見|請參)|另[行定訂]|[待未]定|"
+                        r"(?<![a-z])(?:tb[acd]|to be (?:announced|confirmed)|not (?:yet )?(?:been )?(?:closed|announced|confirmed|set)|see (?:the|our|website|details|below|rules|flyer|brochure|guidelines))(?![a-z])", re.I)
+_COUNTDOWN = re.compile(r"倒數|(?<![a-z])(?:countdown|coming)(?![a-z])", re.I)
+_UNSAID = re.compile(rf"(?<!或)(?:額滿|報滿)|(?<![a-z])(?:(?:when|until|once|if|is|are) full|rolling|(?:hours?|days?|weeks?) (?:before|prior)|on (?:our |the )?web ?site|by the deadline)(?![a-z])|{_COUNTDOWN.pattern}", re.I)
+_NO_DAY = re.compile(rf"即日|{_ELSEWHERE.pattern}|{_UNSAID.pattern}", re.I)
+_REMARK = re.compile(r"(?<=截止)[\s、,，/;；|｜–—-]*[(（]?\s*(?:或)?(?:名額|人數|隊數)?(?:已?額滿|報滿)[^\n。,，;；]{0,8}|\(?\bor (?:when|until|once|if) (?:\w+ ){0,3}full\b\)?", re.I)  # 「報名截止、額滿為止」「Registration closes (or when full)」只是附註
+# 日期和「報名截止」寫在同一列時，後面的「詳見簡章」「（若額滿則提前截止）」「(see website)」只是附註。要隔開才算：「報名截止日請見簡章」是沒說哪一天
+_ROW_REMARK = re.compile(r"(?:(?<=截止)|(?<=截止日)|(?<=截止日期)|(?<=截止時間))[\s、,，/;；|｜–—(（-]+(?:(?:名額|人數|隊數)?(?:有限)?[\s,，、]*[若如或]?(?:已?額滿|報滿)|敬?請?(?:[詳參][見閱情]|見)(?!面))[^\n]*|"
+                         r"(?<=[a-z])(?:\s*[|–—(-]|[.;,])\s*(?:please )?(?:see|check|visit|refer to)\b[^\n]*", re.I)
+_PERIOD = re.compile(r"^(?!.*(?:截止|\b(?:end|clos|last))).*(?:(?:期間|時間|時程|時段)\W*$|\b(?:period|window|dates)\W*$)", re.I)  # 「受理報名期間」旁邊只有一個日期：那不是期間
 _ROW_HEAD = re.compile(r"[\W\d_]*|[^\n]{0,30}[|｜]\s*")  # 這一列的日期前面只有編號，或是另一格
 _CLOSES = re.compile(r"(?:報名|徵件|收件|投稿)?截止")
+_AT_TIME = re.compile(r"\bat (?:midnight|noon|\d)", re.I)  # 「March 6／Submissions close at midnight」：上面可能是比賽日
 _LED = re.compile(r"[|｜:：–—-]\s*$")  # 「January 13, 2027 |」「October 30, 2026:」：日期後面接的就是說明
 _DASH = re.compile(r"\s*[–—-]\s")
 _ONLY_OPENS = re.compile(r"(?!.*(?:截止|結束|最後|clos|deadline|due|(?<![a-z])ends?(?![a-z])|last))(?=.*(?:開始|開放|啟動|begin|start|open|launch))", re.I)
 # 研討會另外徵求的、錄取或晉級之後才要辦的登記，不是參賽。may：有的參賽者就是展出者、發表者，沒有別的截止日才用；crowd：黑客松的 attendee 就是參賽者，研討會的才是聽眾
 _ASIDE = re.compile(r"(?:special session|workshop|tutorial|panel|symposium)s? (?:organi[sz]ation )?proposals?|"
-                    r"(?<![a-z])(?:(?P<may>expo|exhibitor|presenter|author)|(?P<crowd>attendee)|conference|visitor|spectator|audience|volunteer|judge|sponsor|finalist|hotel|banquet|mentor|coach|vendor|media|press|guest|staff)s?'? registration", re.I)
+                    r"(?<![a-z])(?:(?P<may>expo|exhibitor|presenter|author|mentor|coach)|(?P<crowd>attendee)|conference|visitor|spectator|audience|volunteer|judge|sponsor|finalist|hotel|banquet|vendor|media|press|guest|staff)s?'? registration", re.I)
+_WITH_TEAM = re.compile(r"\b(?:team|student|participant|competitor)s?(?: (?:leader|captain|member)s?)?\s?(?:[/&+,]|and|or)\s?$", re.I)
 _GATHERING = re.compile(r"\b(?:conference|symposium|summit|congress|annual meeting|expo(?:sition)?)\b", re.I)
 _PARENS = re.compile(r"[(（][^()（）\n]*[)）]")
 _HAN = re.compile(r"[\u3040-\u9fff]")
@@ -781,55 +910,90 @@ def _cell(line: str) -> str:
     return "D" if dated and m and len(words) <= (6 if _HAN.search(words) else 20) and not _STAGE.search(rest) and not re.search(r"[賽會營禮課]", rest) else "T"
 
 
+# 簡體網頁的時程表，換成繁體後用同一套字來認（一個字換一個字，位置不變）
+_TRAD = str.maketrans("赛报间时获奖开启结单评审复决颁礼关闭优说会进级选发线动队组项规则办费联络讲训营终阶证书资讯题论征试验实应学术网页师导须约预计划后个为种类额满录绩闻简围缴检现场热门历届园区与创业产传输节点协机构电话详请读览问变战杯轮备内过参团体图晋辩仪汇总胜",
+                      "賽報間時獲獎開啟結單評審複決頒禮關閉優說會進級選發線動隊組項規則辦費聯絡講訓營終階證書資訊題論徵試驗實應學術網頁師導須約預計劃後個為種類額滿錄績聞簡圍繳檢現場熱門歷屆園區與創業產傳輸節點協機構電話詳請讀覽問變戰盃輪備內過參團體圖晉辯儀匯總勝")
 # 時程表的標題。標題和第一個日期之間有字的，那是第一個項目；標題底下就是日期的，是日期在前
-_TABLE_HEAD = re.compile(r"(?:時程|日程|賽程|行程|流程|時間軸|時間表|重要日期)\S{0,4}\W*$|\b(?:schedule|time ?line|(?:important|key|critical|main|upcoming) dates|dates (?:and|&) deadlines|deadlines|milestones|calendar)\W*$", re.I)
+_TABLE_HEAD = re.compile(r"(?:時程|日程|賽程|行程|流程|期程|時間(?:軸|表|線|安排|節點)|(?:重要|關鍵|主要)(?:日期|時間))\S{0,4}\W*$|\b(?:schedule|time ?line|(?:important|key|critical|main|upcoming) dates|dates (?:and|&) deadlines|deadlines|milestones|calendar)\W*$", re.I)
 # 一定在表格外面的字：競賽名稱、「最新消息」「活動快訊」「報名系統」「競賽規章」「歡迎踴躍報名」「Previous winners」
 _OUTSIDE = re.compile(r"(?!現場|正式|實體|線上|開始|舉[辦行]|進行)\S{4,}(?:競賽|比賽|大賽|挑戰賽|黑客松|[盃杯])\W*$|(?:全國|相關|歷屆|往屆|其[他它]|更多|校[內外]|國[內外]|熱門|近期|最新)\S{0,8}(?:競賽|比賽|大賽|活動|賽事)\W*$|"
                       r"(?:^|\s)(?:最新|重要|校[內外園]|系所?|學生|一般|焦點|活動|競賽|比賽|徵件|賽事|榮譽){0,3}(?:公告|快訊|訊息|消息|新聞|專區|花絮|報導|規章|回顧|剪影|相簿|影片|照片)\W*$|(?:歷屆|往屆|優秀|得獎)\S{0,4}作品\W*$|歡迎|踴躍|敬[邀請]|系統\W*$|(?<![發代填])表\W*$|^\W*(?:本|凡|請|點閱|瀏覽|主旨|附件)|"
                       r"^\W*(?:previous|past|meet|about|see|how)\b|^\W*(?:judges|jury|mentors|sponsors|speakers|partners|prizes?|eligibility|faqs?|contact(?: us)?|venue|location|teams)\W*$|\b(?:rules|brief|rulebook|handbook|gallery|photos|news|partners|organi[sz]ers?|committee)\W*$|"
                       r"(?-i:(?:[A-Z][\w&'’-]*\s+){2,}(?:Competition|Contest|Challenge|Hackathon|Cup|Prize|Award)s?)\W*$", re.I)
+_WHEN_HEAD = re.compile(r"(?:競賽|比賽|活動|徵件|大會|賽事)(?:時間|階段|期間)\W*$")   # 底下的日期比標籤旁邊的都早，是標題；「活動時間／3月6日」是項目
 _NOTE = re.compile(r"[。;；!！?？]|\.\s*$|為準|[皆均]為|(?<![a-z])(?:are|is|all times)(?![a-z])", re.I)  # 標題下面的附註：「All deadlines are 23:59 AoE」
 _COLUMN = re.compile(r"\W*(?:階段|說明|時間|日期|項目|工作項目|內容|備註|事項|events?|dates?|times?|items?|activit(?:y|ies)|stages?|phases?|milestones?|descriptions?|notes?|details?)\W*", re.I)
-_ISSUED = re.compile(r"\W*(?:競賽|活動|比賽)?(?:(?:簡章|辦法|題目|規則)\s?(?:公[告布佈]|發[布佈])|(?:公[告布佈]|發[布佈])\s?(?:競賽|活動|比賽)?(?:簡章|辦法|題目|規則))\W*")  # 「簡章公告」是第一個項目
+_BRIEF_OUT = re.compile(r"\W*(?:競賽|活動|比賽)?(?:(?:簡章|辦法|題目|規則)\s?(?:公[告布佈]|發[布佈])|(?:公[告布佈]|發[布佈])\s?(?:競賽|活動|比賽)?(?:簡章|辦法|題目|規則))\W*")  # 「簡章公告」是第一個項目
 # 表格下面的「線上報名」「Submit entry」「Launch site」是按鈕
 _SIGN_UP_LINK = re.compile(r"\W*(?:線上|網路|我要|立即|馬上)?報名(?:連結|網址|入口|表單)?\W*$|\W*(?:(?:register|apply|sign up|enter|join|visit|view|download|learn|click|explore|contact|share|back to|add to)\b|"
                            r"submit (?:now|here|online|(?:an? |the |your )?(?:entry|idea))\W*$|launch (?:the )?(?:site|website|app|portal)\W*$)", re.I)
 _FIELD_NAME = re.compile(r"(?:期限|期間|時間|日期|[止件稿]日)\W*$|\b(?:period|window|dates?)\W*$", re.I)  # 「報名期限」是欄位名稱，日期寫在它後面
 
 
+# 「簡章公告，開放報名」「第五屆報名開始」是表格的第一個項目；「2027 某某盃開始報名」是整場競賽的消息標題
+_OPENING = re.compile(r"(?!.{4,}(?:[盃杯獎]|賽|黑客松)\W*(?:正式|即日起|現正|熱烈)?\s?(?:報名)?(?:開始|開放|啟動)).*(?:(?:開始|開放|啟動|受理)\s?(?:線上)?(?:報名|徵件|收件|投稿)|(?:報名|徵件|收件|投稿)\S{0,3}(?:開始|開放|啟動))")
+# 有「網站」「官網」卻是項目的：「成果網站公布」「結果公布於官網」；「正式賽」「校內說明」
+_RESULT_ROW = re.compile(r"(?:結果|名單|成果|作品|入圍|得獎|錄取)\S{0,4}公[布佈告]於|獎[項金]\s?(?:公[布佈告]|揭曉)|(?:資格|書面|文件|作品)\S{0,2}審[查核]\W*$|(?:成果|作品)\S{0,2}網[站頁]\S{0,2}(?:公[布佈告]|上線)|^\W*[\u4e00-\u9fff]{1,3}(?<![競比大])賽\W*$|^\W*(?:校內|校園|線上|實體|巡迴)說明\W*$")
+# 表格上下常見的字：「回上頁」「上一則」「電話：…」「Back to list」
+_PAGE_ROW = re.compile(r"^\W*(?:回(?:上[一頁層]|首頁|列表)|返回|[上下]一[則篇頁]|分享(?!會|交流|活動)|友善列印|列印|轉寄|字級|電話|傳真|手機|地址|信箱|承辦人|洽詢|瀏覽|點閱|人氣(?!票選|獎|投票)|觀看|更多|關於|搜尋|選單|網站導覽|歡迎|誠[摯邀]|敬邀)|"
+                       r"^\W*(?:back|share|print|phone|tel|fax|e-?mail|address|all rights|copyright|privacy|terms|subscribe|newsletter|search|menu|tags?|categor(?:y|ies)|views?)\b", re.I)
+# 「圖書館閉館公告」是下面另一則消息；「入圍名單公告」才是項目
+_OTHER_NEWS = re.compile(r"(?!.*(?:名單|結果|成績|入[圍選]|得獎|錄取|[正備]取|通過|晉級|[決初複]賽|隊伍|作品|簡章|辦法|題目|資格|審查)).{5,}(?:公告|通知)\W*$")
+
+# 表格下面日期突然變早，是另一則消息；這時只有寫著這些的才看得出仍是競賽的項目
+_LAST_ROW = re.compile(r"^\W*\S{0,6}(?:交流會?|參訪|媒合會?|工作坊|集訓|[閉開]幕[式典禮]*|座談會?|分享會|展[示覽出]會?|見面會|晚宴|撥款|寄送)\W*$|[初複決][賽審選]|頒獎|入圍|得獎|錄取|晉級|成績|成果|結果|名單|發表|評[審選]|審查|報到|上傳|繳交|報名|徵件|收件|投稿|截止|final|award|winner|result|demo|pitch|judg|submi|regist|deadline|ceremony|present", re.I)
+
+
 @lru_cache(maxsize=8192)
 def _kind(line: str, tail: bool = False) -> int:
     """表格最外面那個日期外側的一行字：1 是表格裡的項目，-1 在表格外面，0 看不出來。tail 是表格的尾端。"""
-    if _ISSUED.fullmatch(line):
+    line = _PARENS.sub("", line).strip() or line  # 「頒獎典禮(地點：甲乙大樓)」
+    if _BRIEF_OUT.fullmatch(line) or len(line) <= 24 and (_OPENING.match(line) or _RESULT_ROW.search(line)):
         return 1
-    if _HEADING.search(line) or _FIELD.search(line) or _OUTSIDE.search(line) or tail and _SIGN_UP_LINK.match(line):
+    if _HEADING.search(line) or _FIELD.search(line) or _OUTSIDE.search(line) or _PAGE_ROW.search(line) or tail and (_SIGN_UP_LINK.match(line) or _OTHER_NEWS.match(line)):
         return -1
     return int(len(line) <= (24 if _HAN.search(line) else 70) and bool(_STAGE.search(line) or _DATE_NAME.search(line)))
 
 
-def _outer(lines: list[str], n: int, tail: bool) -> int:
-    """從標籤旁邊往外走到表格的頭（或尾），看最外面那個日期的外側是不是還有一個項目：1 有，-1 沒有，0 看不出來。每個項目 n 行。
+@lru_cache(maxsize=8192)
+def _heads(line: str, numbered: bool) -> bool:
+    """表格的標題：「競賽時程」「一、報名」。numbered 是標籤自己也有編號，那編號就只是項目的順序。"""
+    return len(line) <= 40 and bool(_TABLE_HEAD.search(line) or not numbered and _ORDINAL.match(line) and len(line) <= 24)
 
-    日期不照先後順序，就是走到表格外面了（刊登日、下一則消息）。
+
+@lru_cache(maxsize=8192)
+def _apart(line: str, numbered: bool) -> bool:
+    """同一個項目的日期和名稱之間不會夾著的一行：標題、競賽名稱、整句話。"""
+    return len(line) > 120 or _kind(line) < 0 or _heads(line, numbered) or bool(_NOTE.search(line))
+
+
+def _outer(lines: list[str], n: int, tail: bool, numbered: bool = False, until: date | None = None) -> tuple[int, date | None]:
+    """從標籤旁邊往外走到表格的頭（或尾），看最外面那個日期的外側是不是還有一個項目，以及那是哪一天。每個項目 n 行。
+
+    1 有，-1 沒有，-2 確定沒有（日期就在表格標題底下），0 看不出來。日期不照先後順序，就是走到表格外面了（刊登日、下一則消息）。until 是標籤另一邊的日期。
     """
     edge: list[str] = []
-    last = None
+    last, seen = None, False
     for line in lines:
         if (kind := _cell(line)) == "D":
             day = _day_in(line)
             if last and day and (day < last if tail else day > last):
+                if tail:  # 緊鄰著它的那一行是另一則消息的標題，再往前的才是表格的最後一項
+                    edge = edge[:-1] or [s for s in edge if _kind(s, True) < 0 or _LAST_ROW.search(s)] or ["?"]
                 break
-            edge, last = [], day or last
+            if seen and (day is None) != (last is None) and any(_kind(s, tail) < 0 or _apart(s, numbered) for s in edge):  # 表格沒寫年份，隔著競賽名稱的刊登日有寫
+                return _kind(edge[0], tail), last
+            edge, last, seen = [], day or last, True
         elif kind:
             edge.append(line)
-            if not tail and len(line) <= 40 and _TABLE_HEAD.search(line):
+            if not tail and (_heads(line, numbered) or last and until and last < until and _WHEN_HEAD.search(line)):
                 inner = [s for s in edge[:-1] if not _NOTE.search(s) and not _COLUMN.fullmatch(s)]
                 if len(inner) <= n:
-                    return 1 if inner else -1
+                    return (1 if inner or not seen else -2), last
                 break
             if len(edge) > 3:
                 break
-    return next((kind for s in edge[:n] if (kind := _kind(s, tail))), 0)
+    return next((kind for s in edge[:n] if (kind := _kind(s, tail))), 0) if edge else -1, last
 
 
 @lru_cache(maxsize=4)
@@ -839,7 +1003,7 @@ def _rows_of(text: str) -> tuple[list[int], list[str]]:
     for line in text.split("\n"):
         if _cell(line):
             starts.append(at)
-            rows.append(line)
+            rows.append(line.translate(_TRAD))
         at += len(line) + 1
     return starts, rows
 
@@ -853,16 +1017,16 @@ def _side(text: str, start: int, end: int, before: Found | None, after: Found | 
     if not a and start > 121 or b < 0 and len(text) > end + 121:  # 一整行都是字，不是表格；不往外找，否則一行有幾千個標籤時會很慢
         return 0
     b = len(text) if b < 0 else b
-    line = text[a:b]
+    line = text[a:b].translate(_TRAD)
     if after and after.start < b and (k := text.rfind("(", end, after.start)) >= 0 and re.search(r"^[^)]*(?:open|begin|start|開放|開始)[^)]*$", text[k:after.start], re.I):
         after = None  # 「submission deadline (submission opens November 13, 2026)」
     if after and after.start < b or len(line) > 120 or re.search(r"[:：]\s*$", line) or re.match(r"[\s\"'”」）)\]]*\n\s*[:：]", text[end:b + 4]):
         return 0
     if before and before.end > a:  # 「2026/9/30 | 報名截止」：同一列，日期在前
-        gap, cell = text[before.end:start], re.split(r"[|｜]", text[start:b])[0]
-        return -1 if len(gap) <= 40 and _ROW_HEAD.fullmatch(text, min(a, before.start), before.start) and not re.search(r"[。;；!！?？]|\S\s*[,，]", gap) and not _PROSE.search(cell) else 0
-    line = _PARENS.sub("", line)
-    if len(line) > (30 if _HAN.search(line) else 90) or _PROSE.search(line):
+        gap, cell = text[before.end:start], re.split(r"[|｜]", _ROW_REMARK.sub("", text[start:b]))[0]
+        return -1 if len(gap) <= 40 and _ROW_HEAD.fullmatch(text, min(a, before.start), before.start) and not re.search(r"[。;；!！?？]|\S\s*[,，]", gap) and not _PROSE.search(cell) and not _NO_DAY.search(_REMARK.sub("", gap + cell)) else 0
+    line = _REMARK.sub("", _PARENS.sub("", line))  # 「報名截止 額滿提前截止」
+    if len(line) > (30 if _HAN.search(line) else 90) or _PROSE.search(line) or _NO_DAY.search(line):
         return 0
     starts, rows = _rows_of(text)
     here = bisect_left(starts, a)
@@ -871,15 +1035,33 @@ def _side(text: str, start: int, end: int, before: Found | None, after: Found | 
     over, under = (next((i for i, s in enumerate(side[:4]) if _cell(s) == "D"), 4) for side in (up, down))  # 往上、往下第幾行是日期；一個項目可能中英文各一行
     if min(over, under):  # 前後都沒有緊鄰的日期
         return 0
+    numbered = bool(_ORDINAL.match(line))
+    if 0 < under < 4 and any(_LATER_STAGE.search(s) or _apart(s, numbered) for s in down[:under]):  # 「1/15／報名截止／決賽日期／3/6」：下面那天是決賽
+        under = 4
+    # 刊登日和表格之間隔著名稱或標題。行事曆每一項都寫著競賽名稱的除外
+    if 0 < over < 4 and any(_apart(s, numbered) for s in up[:over]) and not (any(map(_OUTSIDE.search, up[:over])) and any(map(_OUTSIDE.search, down[under + 1:under + 2]))):
+        over = 4
     if over == 0 and (_LED.search(up[0]) and not _LED.search(line) or _DASH.match(line) and not _DASH.match(up[0]) or re.search(r"[a-z]\.\s*$", line)):
         way = -1
-    elif max(over, under) == 4:
-        way = 1 if over else -(not _FIELD_NAME.search(line))
+    elif max(over, under) == 4:  # 只有一邊有日期。上面那個有自己的名稱（「發布日期／2026/12/10」）就不是這個標籤的；整張表都是日期在前的除外
+        way = 1 if over else -1 if _outer(up, 1, False, numbered)[0] == -2 else -(not (_FIELD_NAME.search(line) or _AT_TIME.search(line) or len(up) > 1 and not _heads(up[1], numbered) and (_FIELD_NAME.search(up[1]) or _DATE_NAME.search(up[1]))))
     else:
         n = over + 1 + under  # 每個項目幾行：「報名截止／線上填表／2027/1/15」是兩行字加一個日期
-        head, tail = _outer(up, n, False), _outer(down, n, True)  # 頭端多一個項目，是標籤在前；尾端多一個，是日期在前
-        way = (head > tail) - (head < tail) or (over > under) - (over < under)
-        way = way if way > 0 or not _FIELD_NAME.search(line) else 0
+        today, near, far = date.today(), _day_in(up[over]), _day_in(down[under])
+        (head, top), (tail, _) = _outer(up, n, False, numbered, far), _outer(down, n, True, numbered)  # 頭端多一個項目，是標籤在前；尾端多一個，是日期在前
+        few = [*map(_cell, up[:12] + down[:12])].count("D") < 3  # 前後只有這兩個日期：一個可能是刊登日
+        if head == -1 and tail < 1:  # 最上面的日期上面是競賽名稱、「最新消息」：過去的可能是刊登日。尾端也是日期，多出來的就是它；尾端看不出來時，不拿過去的日期當截止日
+            old = top is not None and top <= today
+            way = int(old) if tail else 1 if old and few and near and far and near <= today < far else -1
+        else:
+            way = (head > tail) - (head < tail)
+        way = way or (over > under) - (over < under)
+        if over != under and (gone := far if over < under else near) and gone <= today and ((beside := near if over < under else far) is None or beside > today):
+            way = 1 if under < over else -1  # 緊鄰的日期還沒到，隔著一行字的那個已經過了：那是刊登日，或下面另一則消息
+        if way < 0 and _FIELD_NAME.search(line) and not ((near is None or near >= today) and (head == -2 or tail == 1 and not few)):  # 「報名期限」的日期多半寫在後面，整張表都是日期在前才不是
+            alike = re.sub(r"[\d\s]|\([^)]*\)", "", up[over]) == re.sub(r"[\d\s]|\([^)]*\)", "", down[under])
+            others = "截止" in line and not (under + 1 < len(down) and _FIELD_NAME.search(down[under + 1]))  # 下一項也叫「決賽時間」，整張表都是欄位名稱，日期寫在後面
+            way = int(not under and near is not None and near < today and not (others and (tail == 1 and (alike or not few) or not tail and not few)))  # 上面那天已經過了，多半是刊登日。「2026/12/20／報名截止日／2027/1/15／決賽」整張表寫法一致，就不是
     if way < 0:
         return -1 if before and before.end > starts[here - 1 - over] else -2
     return way and (1 if after and after.start < starts[first + under] + len(down[under]) else 2)
@@ -890,15 +1072,23 @@ _TELLS_COLON = re.compile(r"[^\S\n]*:[^\S\n]*")
 _TELLS = re.compile(rf"[^\S\n]*(?:[:,–—-][^\S\n]*)?(?:(?:on|by|[是為])[^\S\n]*)?(?:{_DAY},?[^\S\n]*)?", re.I)
 # 「延期公告：改至2027/1/15」「last day is January 15」；後面寫著半夜或整點幾分的，也是截止日
 _TELLS_DAY = re.compile(rf"(?:[至到為是]|最後(?:一[天日]|期限)|\b(?:(?:last|final) day|until|till|through|to|on|by|is))[^\S\n]*(?:{_DAY},?[^\S\n]*)?$", re.I)
+_UP_TO = re.compile(r"(?:以|之)?前|止|或|[,，]")
 _TELLS_AFTER = re.compile(r"\s*(?:\([^)\n]{1,6}\))?,?\s*(?:at |@ ?)?(?:(?:[01]?\d|2[0-4]):(?:00|59)(?!\d)|(?:1[0-2]|\d)(?::[0-5]\d)?\s*[ap]\.?m\b|[上下中]午|midnight\b|noon\b)|\s*(?:is|為|是)\s*(?:the )?(?:last|final|最後)", re.I)
 _OPEN_STATE = re.compile(r"(?:^|\n)\W{0,4}(?:open for (?:registrations?|submissions?|applications?|entries)|registrations? (?:is|are) (?:now )?open|(?:報名|徵件|受理)中)\W{0,4}(?=\n)", re.I)
 # 時程表的一列：「2026/8/1~2026/9/30 | 線上報名」，日期在前、下一格只寫報名
-_SPAN_LABEL = re.compile(r"[^\S\n]*(?:\([^)\n]{1,6}\))?[^\S\n]*止?[^\S\n]*[|｜:：]?[^\S\n]*\n?[^\S\n]*(?P<what>(?:線上|網路|團隊|隊伍|開放|受理|活動|競賽|初賽)*(?:報名|徵件|收件|投稿|徵稿)(?:階段|作業|期間|時間|期)?|"
+_SPAN_LABEL = re.compile(r"[^\S\n]*(?:\([^)\n]{1,6}\))?[^\S\n]*止?[^\S\n]*[|｜:：]?[^\S\n]*\n?[^\S\n]*(?P<what>(?:線上|網路|團隊|隊伍|開放|受理|活動|競賽|初賽|一般|正式)*(?:報名|徵件|收件|投稿|徵稿)(?:階段|作業|期間|時間|期)?|"
                          r"(?:team |online |student )?(?:registrations?|applications?|submissions?|entries)(?: (?:is |are )?open(?:s|ing)?| period| window| phase)?)[^\S\n]*[(\[]?[^\S\n]*(?=\n|[|｜]|$)", re.I)
 
 
 # 學校或系所自己的收件日：各校不同，也比主辦單位的早。「系辦主辦的競賽」「本系統」「本系列」「校內初選後」不算
 OWN_DEADLINE = re.compile(r"(?:校內(?!外)|院內|系內|系上|系辦|本系(?![統列所])|本校統一)(?:(?![辦後])[^。;,、\s]){0,4}(?:報名|收件|徵件|送件|繳件|交件|申請|截止|(?:初選|甄選)(?=報名|收件|截止|日期|時間|期限|\s?[:：\d]))")
+
+
+@lru_cache(maxsize=4096)
+def _how_unsaid(said: str) -> int:
+    """標籤旁邊有沒有說不出是哪一天：2 另行公告、請見簡章，1 額滿為止、倒數，0 沒有。"""
+    said = _REMARK.sub("", said)
+    return 2 if _ELSEWHERE.search(said) else 1 if _UNSAID.search(said) else 0
 
 
 def find_deadline(text: str, default_year: int | None = None, since: date | None = None, span: tuple[date, date] | None = None) -> Deadline | None:
@@ -918,6 +1108,17 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
     second = next((f for f, nxt in zip(rows, [*rows[1:], None]) if _TO_DO.match(text, _ROW.match(text, f.end).end())
                    and _ACCEPTED.search(text, f.end, min(f.end + 300, nxt.start if nxt else len(text)))), None)
 
+    def early(f: Found, begin: int, sure: bool = False) -> bool:
+        """早鳥的日期：之後仍可報名。期間要看起日前面寫什麼。sure 時只算緊接著的：「早鳥已額滿，報名至」「提供早鳥優惠／報名截止」說的不是這個日期。"""
+        k = bisect_left(dates, f.start, key=lambda x: x.start)
+        at = dates[k - 1].start if k and k < len(dates) and dates[k] is f and _range_end(text, dates, k - 1) is f else f.start
+        row = {x: text[max(0, x - 60):x].rsplit("\n", 1)[-1] for x in (at, f.start, *([] if _REGULAR.search(text[begin:at]) else [begin]))}
+        if any(_EARLY_TITLE.search(s) or _EARLY_LABEL.search(s) for s in row.values()):
+            return True
+        if not (sure and _AFTER.match(text[f.end:f.end + 40])) and any(_EARLY_ABOVE.search("\n" + text[max(0, x - len(s) - 60):x - len(s)]) for x, s in row.items() if not re.search(r"\w", _SINCE.sub("", s))):
+            return True
+        return not sure and any(_EARLY_ONLY.search(text[max(0, x - 14):x]) for x in (at, f.start))
+
     def offer(score: int, f: Found, begin: int, later: bool = False, first: bool = False) -> None:
         nonlocal best
         if span and (min(span[0], date.today()) - f.value).days > 366:  # 名稱寫 2027 年，日期卻在 2022 年：網頁沿用舊公告，往屆的沒刪掉
@@ -926,7 +1127,7 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
             return
         if second and f.start >= second.start and not (score >= 5 and f.value < second.value) or _for_briefing(text, f.start, f.value):
             return
-        if not first and (_EARLY.search(text[max(0, f.start - 14):f.start]) or _EARLY_LABEL.search(text[max(0, f.start - 48):f.start])) or re.match(r"[ :：]*(?:早鳥|早鸟|early\b)", text[f.end:f.end + 16], re.I):
+        if not first and early(f, begin) or re.match(r"[ :：]*(?:早鳥|早鸟|early\b)", text[f.end:f.end + 16], re.I):
             score = min(score, 3)  # 早鳥之後仍可報名，有其他截止日就用其他的
         cand = (score, begin if later else -begin, f, begin)  # 延長兩次時以後面那次為準
         every.append(cand)
@@ -934,7 +1135,7 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
             best = cand
 
     def stage(at: int) -> int:
-        return -7 if _later_stage(text, dates, at) else 0
+        return -7 if _later_stage(text, dates, at) else int(bool(_LAST_CALL.match(text, max(0, at - 6))))
 
     def paperwork(f: Found) -> bool:
         return bool(_PAPERWORK.search(text[max(0, f.start - 40):f.start].split("。")[-1] + "\n" + text[f.end:f.end + 60].split("。")[0]))
@@ -961,7 +1162,7 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
         if not (m := _NEWS.match(text, end)):
             return False
         i = bisect_left(dates, m.end(), key=lambda f: f.start)
-        if i == len(dates) or dates[i].value > (today := date.today()):
+        if i == len(dates) or _range_end(text, dates, i).value > (today := date.today()):  # 「報名期間延長公告：12/1~1/15」
             return False
         f, gap = dates[i], text[m.end():dates[i].start]
         if gap.strip() and (_TELLS_COLON if re.search(r"公告|通知|消息", m[0]) else _TELLS).fullmatch(gap) or _TELLS_DAY.search(gap) or _TELLS_AFTER.match(text, f.end):
@@ -972,7 +1173,16 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
         """「2026-12-20 報名截止提醒」：日期自成一格，後面是消息的標題，那是刊登日。日期還沒到的不是。"""
         gap = text[f.end:word.start()]
         alone = "\n" in gap or f.sure and gap.isspace() and not text[text.rfind("\n", 0, f.start) + 1:f.start].strip()
-        return alone and f.value <= date.today() and bool(_NEWS.match(text, word.end()))
+        return alone and f.value <= date.today() and bool(_NEWS.match(text, word.end())) or unsaid(f, word)
+
+    def unsaid(f: Found, word: re.Match[str]) -> bool:
+        """「[2026-12-10] 額滿即截止」「2026-12-10／報名截止日另行公告」：日期自成一格，後面那句沒說是哪一天，那是刊登日。「12/10 截止，額滿提前截止」不是。"""
+        if f.value > date.today() or text[text.rfind("\n", 0, f.start) + 1:f.start].strip(" [(【"):
+            return False
+        gap = text[f.end:word.start()].strip(" \n])】|｜")
+        said = _REMARK.sub("", word[0] + text[word.end():word.end() + 40].split("\n")[0])
+        said = said if "\n" in text[f.end:word.start()] else _ROW_REMARK.sub("", said)
+        return not _UP_TO.match(gap) and bool(_NO_DAY.search(gap.rsplit("\n", 1)[-1] + re.split(r"[,，。;；(（]", said)[0]))
 
     for m in _EXTENDED.finditer(text):
         if _OTHER_EVENT.search(text[max(0, m.start() - 40):m.start()]):
@@ -980,12 +1190,20 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
         before, i = near(m)
         # 英文會先寫出競賽全名：「The submission deadline for the 某某 Challenge has been extended to …」
         about = re.split(r"[。\n]|[a-z)]\. ", text[max(0, m.start() - (120 if m[0].isascii() else 40)):m.start()])[-1] + m[0]
-        if not text[(top := text.rfind("\n", 0, m.start()) + 1):m.start()].strip(" -–—*•("):  # 「12月15日 報名截止／延長至 1月15日」：上一行說的是哪一種日子
-            about += text[text.rfind("\n", 0, max(0, top - 1)) + 1:top][-120:]
-        if before and not text[before.end:m.start()].strip(" \n,，("):  # 「報名截止到／10/14／延長到11/04」：說明在前一個日期的前面
-            about += text[max(0, before.start - 16):before.start]
-        if i is not None and dates[i].start - m.end() <= 12 and _ENTRY.search(about):
-            offer(9 + stage(m.start()), _range_end(text, dates, i), m.start(), later=True)
+        if _ALONE.fullmatch(text, (top := text.rfind("\n", 0, m.start()) + 1), m.start()):  # 「12月15日 報名截止／延長至 1月15日」：上一行說的是哪一種日子
+            about += text[max(0, top - 240):top].rstrip().split("\n")[-1][-120:]
+        if before and _DAY_TAIL.fullmatch(text, before.end, m.start()):  # 「報名截止到／10/14／延長到11/04」：說明在前一個日期的前面
+            k = bisect_left(dates, before.start, key=lambda f: f.start)
+            top = dates[k - 1] if k and _range_end(text, dates, k - 1) is before else before  # 「報名日期／12/1 ~ 1/5／延長至1/15」：說明在期間的前面
+            lead = text[max(0, top.start - 24):top.start].rstrip().split("\n")
+            about += lead[-1] if len(re.sub(r"即日[起期]?[至到]?", "", lead[-1]).strip()) > 3 else "".join(lead[-2:])  # 「報名時間／由12/20延長至1/15」
+        if m[0][0] in "改變調修":
+            what = next((s for x in reversed(re.split(r"[。\n,，;；、:：]", text[max(0, m.start() - 48):m.start()])) if (s := re.sub(r"^[由從自原]|[由從自原訂定的]+$", "", _PARENS.sub("", _DATE.sub("", x)).strip()))), "")
+            if not _MOVED.search(what) or _NOT_MOVED.search(what):
+                continue
+        if i is not None and dates[i].start - m.end() <= 12 and _ENTRY.search(about) and not ((last := _range_end(text, dates, i)) is dates[i] and _STARTS.match(text[last.end:last.end + 24])):  # 「報名時間調整為1/5起」改的是開始的日子
+            cheaper = _CHEAPER.search(re.split(r"[,，;；、]", _DATE.sub("", about))[-1])  # 早鳥、優惠延長：之後仍可報名
+            offer(min(9 + stage(m.start()), 3 if cheaper else 9), _range_end(text, dates, i), m.start(), later=True)
     for i, f in enumerate(dates):
         if (end := _range_end(text, dates, i)).value != f.value and (_SPAN.search(lead := text[max(0, f.start - 30):f.start]) or _SPAN_ROW.search(lead) or _SPAN_AFTER.match(text, end.end)
                                                                         or (r := _SPAN_LABEL.match(text, end.end)) and side(*r.span("what"), end) < 0):
@@ -995,18 +1213,24 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
     for pat, points in _LABELS:
         for m in pat.finditer(text):
             aside = next((x for x in _ASIDE.finditer(text, max(0, m.start() - 40, text.rfind("\n", max(0, m.start() - 40), m.start()) + 1), m.end())
-                          if not text[x.end():m.start()].strip()), None)  # 要緊接著標籤：「Panel proposals and student contest submissions due」說的是競賽
+                          if not text[x.end():m.start()].strip() and not _WITH_TEAM.search(text[max(0, x.start() - 24):x.start()])), None)  # 要緊接著標籤：「Panel proposals and student contest submissions due」說的是競賽
             if aside and aside["crowd"] and not _GATHERING.search(text):
                 aside = None
-            if notice(m.end()) or aside and not aside["may"]:
-                continue
-            weight = min(points, 2) if aside else points
             before, after = near(m)
+            lead = re.split(r"[\n,，。;；]", text[max(before.end if before else 0, m.start() - 30):m.start()])[-1]
+            tail = text[m.end():m.end() + 40]
+            if before and m.start() - before.end <= 24 and "\n" not in text[before.end:m.start()] and _ROW_HEAD.fullmatch(text[max(0, before.start - 60):before.start].rsplit("\n", 1)[-1]):  # 「12/20 報名截止 詳見簡章」
+                tail = _ROW_REMARK.sub("", m[0] + tail)[len(m[0]):]
+            rest = re.split(r"[\n,，。;；]", _PARENS.sub("", tail))[0]
+            if notice(m.end()) or aside and not aside["may"] or (kind := _how_unsaid(said := lead + m[0] + rest)) and not _DATE.search(rest) and (kind == 2 or not (
+                    _DATE.search(re.split(r"[\n。;；]|[.!?]\s", text[m.end():m.end() + 160])[0]) or _COUNTDOWN.search(said) and after is not None and (dates[after].value > date.today() or _TELLS_AFTER.match(text, dates[after].end)))):  # 「報名截止倒數／1/15 23:59」寫了幾點，就是截止的時刻
+                continue  # 「報名截止日請見簡章」下面的日期說的是別的事。「closes one week before the event, on January 15」同一句就寫了
+            weight = min(points, 2) if aside else points
             if (where := side(m.start(), m.end(), before)) == -1:  # 「2026/9/30 | 報名截止」：日期在前的時程表
                 said = text[max(before.end, text.rfind("\n", 0, m.start()) + 1):m.end() + len(text[m.end():m.end() + 121].split("\n")[0])]
                 k = bisect_left(dates, before.start, key=lambda f: f.start)
                 single = not k or _range_end(text, dates, k - 1) is not before
-                if not (_EARLY.search(said) or _EARLY_LABEL.search(said[:said.find(m[0])]) or single and _ONLY_OPENS.match(said)):  # 早鳥之後仍可報名；「開始報名日期」是起日
+                if not (_EARLY.search(said) or _EARLY_LABEL.search(said[:said.find(m[0])]) or single and (_ONLY_OPENS.match(said) or _PERIOD.search(said))):  # 早鳥之後仍可報名；「開始報名日期」是起日
                     offer(weight + stage(m.start()), before, before.start)
                 continue
             if abs(where) == 2:
@@ -1037,11 +1261,12 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
                 continue
             if len(_WHEN.sub("", between)) > 40:  # 「is 1:00 pm (eastern time, US) on Wednesday,」的時刻與星期不算
                 continue
-            if "。" in between or _ISSUED.search(between) or _LATER_STAGE.search(between) or _DATE.search(between) or _FULL.search(between):
+            if "。" in between or _ISSUED.search(between) and not _RENEWED.match(between) or _LATER_STAGE.search(between) or _DATE.search(between) or _FULL.search(between):
                 continue  # 中間隔著別的項目或沒寫年份的日期，這個日期不屬於這個標籤
             end = _range_end(text, dates, after)
-            if end is f and (_STARTS.match(text[f.end:f.end + 24]) or re.search(r"\bopen(?:s|ed|ing)?\b", between, re.I)):
-                continue  # 「10月1日起」「opens on Oct 1」只寫了開始日
+            if end is f and (_STARTS.match(text[f.end:f.end + 24]) or re.search(r"\bopen(?:s|ed|ing)?\b", between, re.I)
+                             or _START_FIELD.search(text[max(0, m.start() - 8):m.end()]) and not re.search(r"[至到~–—-]", between) and not _AFTER.match(text[f.end:f.end + 40].split("\n")[0])):
+                continue  # 「10月1日起」「opens on Oct 1」「開始報名時間：10/1」只寫了開始日
             if re.search(r"dates?|period|window", m[0], re.I) and _OPENS.match(text, f.end):
                 continue  # 「Registration Dates／Aug 10, 2026／Registration Opens」
             colon = 1 if re.match(r"\s*[:：]", text[m.end():m.end() + 3]) else 0
@@ -1085,6 +1310,13 @@ def find_deadline(text: str, default_year: int | None = None, since: date | None
     if best[2].value < date.today() and (m := _OPEN_STATE.search(text)):
         best = max((c for c in every if c[0] >= 3 and m.end() <= c[2].start < best[2].start and c[2].value >= date.today()), key=lambda c: c[:2], default=best)
     f, begin = best[2], best[3]
+    if (m := _EXTENDED.match(text, _PUT_OFF.match(text, f.end).end())) and (i := near(m)[1]) is not None and dates[i].start - m.end() <= 12 and (moved := _range_end(text, dates, i)).value > f.value:
+        f = moved  # 「作品繳交期限：2027/1/5（延長至2027/1/15）」
+    if f.value < date.today() <= f.value + timedelta(days=60) and best[0] <= 3 and early(f, begin, True):
+        later = [x for x in dates if x.value > f.value]
+        gone = [said for x in later if x.value < date.today() and not _NOT_THE_END.search(said := text[text.rfind("\n", 0, x.start) + 1:x.end + 24].split("\n")[0] + "\n" + _says_beside(text, x))]
+        if not (gone and max(x.value for x in later) < date.today() or any(re.search(r"截止|deadline|closes?\b|\bdue\b", s, re.I) for s in gone)):  # 比賽日、一般報名的截止日也過了，就是辦完了
+            return None  # 只找得到剛過的早鳥日期：之後仍可報名，不能當成已截止
     # 主辦沿用去年的網頁時，常有一處忘了改年份；同一天另有隔年的寫法就以隔年為準。
     # 那個日期本身也要在講報名，「計畫執行期間：1月1日至12月31日」不算。
     if fixed := next((x for x in dates if x.sure and (x.value.year, x.value.month, x.value.day) == (f.value.year + 1, f.value.month, f.value.day)
@@ -1201,6 +1433,8 @@ def find_rounds(text: str, default_year: int | None = None, since: date | None =
             continue
         end = _range_end(text, dates, i)
         used = end.end
+        if end is f and _STARTS.match(text[f.end:f.end + 24]):  # 「一般報名：12/21 起」是開始的日子
+            continue
         # 日期前面、同一句裡的組別名稱。
         begin = max(0, f.start - 60, dates[i - 1].end if i else 0)
         full = re.split(r"[\n。;；•●]", text[begin:f.start])[-1]

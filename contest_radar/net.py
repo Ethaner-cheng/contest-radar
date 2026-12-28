@@ -9,6 +9,7 @@ import time
 import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from itertools import islice
 from typing import NamedTuple
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies
@@ -19,6 +20,7 @@ import httpx
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
 
 from . import __version__
+from .dates import new_day_after, normalize, undate
 
 AGENT = "ContestRadar"
 UA = f"Mozilla/5.0 (compatible; {AGENT}/{__version__}; personal contest search)"
@@ -344,6 +346,7 @@ _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _CHROME = {"nav", "footer", "aside", "header"}
 # 不是內文。沒有 form：許多學校與政府網站（ASP.NET）把整頁包在 form 裡
 _NOT_TEXT = {"script", "style", "noscript", "nav", "footer", "aside", "svg", "iframe", "template", "select", "button", "input", "textarea", "datalist"}
+_CROSSED_OUT = {"del", "s", "strike"}
 MAX_LINKS = 800
 FILE = r"\.(?:pdf|docx?|pptx?|xlsx?|od[ts]|zip|rar|7z|jpe?g|png|gif|webp|svg|mp[34]|ics)"
 # 分享鈕、社群帳號、圖片與附件，不是介紹某一場的網頁
@@ -434,6 +437,28 @@ def links_of(tags: list[Tag], base: str) -> list[Link]:
     return list(out.values())
 
 
+def crossed_out(t: Tag) -> bool:
+    """劃掉的字，例如延期前的舊日期，或已經過了的截止日。很長的多半是標籤忘了關，不是真的劃掉。"""
+    if t.name not in _CROSSED_OUT and "line-through" not in str(t.get("style") or "").lower():
+        return False
+    inside = list(islice(t.descendants, 30))
+    return len(inside) < 30 and sum(len(x.strip()) for x in inside if isinstance(x, NavigableString)) <= 200
+
+
+def _without_old_days(rows: list[tuple[str, Tag | None]]) -> Iterator[str]:
+    """拿掉劃掉的舊日期。後面沒寫新日期的留著：那是過了截止日才劃掉的。"""
+    i = 0
+    while i < len(rows):
+        j, mark = i + 1, rows[i][1]
+        while mark is not None and j < len(rows) and rows[j][1] is mark:
+            j += 1
+        said = [s for s, _ in rows[i:j]]
+        if mark is not None and new_day_after(" ".join(said), " ".join(s for s, _ in rows[j:j + 3])[:120]):
+            said = [s for x in said if re.search(r"\w", s := undate(normalize(x)))]  # 「報名截止：」留著，後面的新日期才知道是什麼
+        yield from said
+        i = j
+
+
 def html_to_text(body: bytes | str, charset: str = "") -> tuple[str, str]:
     """回傳 (標題, 純文字)。"""
     return read_html(body, charset)[:2]
@@ -444,11 +469,14 @@ def read_html(body: bytes | str, charset: str = "", base: str = "") -> tuple[str
     html = body if isinstance(body, str) else decode(body, charset)
     soup = Page("<".join(html.split("<", MAX_TAGS)[:MAX_TAGS]), "html.parser")
     tags = soup.find_all(True)
+    cut: dict[int, Tag] = {}   # 劃掉的字，各在哪一個標籤裡
     skip: dict[int, bool] = {}  # 不是內文的標籤，連同包在裡面的。只記下來，不從網頁裡拿掉：一個一個拿掉，標籤很多時要幾十秒
     kept: dict[str, list[Tag]] = {"main": [], "article": [], "body": []}
     meta: dict[tuple[str, object], str] = {}
     for t in tags:
         skip[id(t)] = t.name in _NOT_TEXT or skip.get(id(t.parent), False)
+        if (old := cut.get(id(t.parent))) is not None or crossed_out(t):
+            cut[id(t)] = t if old is None else old
         if t.name in kept and not skip[id(t)]:
             kept[t.name].append(t)
         elif t.name == "meta" and t.get("content"):
@@ -456,7 +484,8 @@ def read_html(body: bytes | str, charset: str = "", base: str = "") -> tuple[str
                 meta.setdefault((attr, t.get(attr)), str(t["content"]).strip())
 
     def words(root: Tag) -> str:
-        return "\n".join(s for x in root.descendants if type(x) in (NavigableString, CData) and not skip.get(id(x.parent)) and (s := x.strip()))
+        rows = [(s, cut.get(id(x.parent))) for x in root.descendants if type(x) in (NavigableString, CData) and not skip.get(id(x.parent)) and (s := x.strip())]
+        return "\n".join(_without_old_days(rows) if cut else (s for s, _ in rows))
 
     title = meta.get(("property", "og:title")) or meta.get(("name", "twitter:title")) or (soup.title.get_text(" ", strip=True) if soup.title else "")
     about = untag(meta.get(("name", "description")) or meta.get(("property", "og:description")) or "")

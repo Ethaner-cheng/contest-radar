@@ -430,3 +430,20 @@ def test_page_does_not_wait_for_a_local_ai_that_is_not_installed(monkeypatch, ur
 def test_one_long_line_of_labels_is_quick(line):
     """一整行都是「報名截止」或左括號：每個標籤都把整行重看一遍的話，一頁要好幾分鐘。"""
     assert cpu(lambda: find_deadline(f"2027 火箭設計競賽\n{line} 2027/1/15")) < 3
+
+
+def test_no_two_rules_share_a_name():
+    """同一個檔案裡有兩個同名的規則時，前面那個會被後面的蓋掉，不會報錯，只是從此沒有作用。"""
+    import ast
+    from collections import Counter
+    from pathlib import Path
+
+    import contest_radar
+    for path in Path(contest_radar.__file__).parent.glob("*.py"):
+        seen: Counter[str] = Counter()
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                seen[node.name] += 1
+            elif isinstance(node, ast.Assign):
+                seen.update(x.id for t in node.targets for x in ast.walk(t) if isinstance(x, ast.Name))
+        assert not [name for name, n in seen.items() if n > 1], path.name

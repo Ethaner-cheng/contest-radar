@@ -685,3 +685,51 @@ def test_upgrade_keeps_this_edition_next_to_last_years_winners(as_of, tmp_path):
     items = [(Contest(n, f"https://z{i}.example/1", "web", domains=["mechanical"], recur=level, recur_note="每年舉辦" if level else ""), f"{n}\n{t}") for i, (n, t, level) in enumerate(pages)]
     rows = upgraded(tmp_path / "u.db", items)
     assert set(rows) == {n for n, _, _ in pages} and not any(r["event_end"] for r in rows.values())
+
+
+@pytest.mark.parametrize("topic", ["專題製作競賽", "機器人競賽", "程式設計競賽", "無人機創意競賽"])
+@pytest.mark.parametrize("flip", [False, True])
+def test_common_name_at_another_school_stays_apart(topic, flip, as_of):
+    """「115學年度專題製作競賽」和「2027專題製作競賽」都沒寫主辦單位：很可能是兩個學校各辦各的，併起來就看不到較晚截止的那一場。"""
+    as_of(2026, 12, 28)
+    items = [Contest("115學年度" + topic, "https://me.aaa.edu.tw/1", "web", ["mechanical"], deadline=date(2027, 1, 10), deadline_quote="報名截止日期：2027年1月10日"),
+             Contest("2027" + topic, "https://ee.bbb.edu.tw/2", "web", ["mechanical"], deadline=date(2027, 2, 25), deadline_quote="報名截止日期：2027年2月25日")]
+    db = Database(":memory:")
+    for x in items[::-1] if flip else items:
+        db.save(x)
+    assert len(db.query(status="open")) == 2
+    as_of(2027, 1, 20)
+    assert [r["deadline"] for r in db.query(status="open")] == ["2027-02-25"]
+
+
+def test_common_name_from_the_same_host_is_one_contest(as_of):
+    as_of(2026, 12, 28)
+    db = Database(":memory:")
+    db.save(Contest("115學年度專題製作競賽", "https://me.aaa.edu.tw/1", "web", ["mechanical"], deadline=date(2027, 1, 10), organizer="甲乙科技大學機械系"))
+    db.save(Contest("2027專題製作競賽", "https://bhuntr.com/tw/competitions/1", "bhuntr", ["mechanical"], deadline=date(2027, 1, 10), organizer="甲乙科技大學機械系"))
+    assert len(db.query(status="open")) == 1
+
+
+@pytest.mark.parametrize("source", ["mlh", "luma"])
+@pytest.mark.parametrize("site_first", [False, True])
+def test_official_page_moves_its_deadline_earlier(source, site_first, as_of):
+    """平台只給活動日期，截止日本來就是從官網讀的：官網改早了，要跟著改。"""
+    as_of(2026, 12, 28)
+    url, name = "https://hackzorb.example/", "HackZorb Robotics Hackathon 2027"
+    listing = Contest(name, url, source, ["hackathon"], event_start=date(2027, 2, 6), event_end=date(2027, 2, 7))
+    site = lambda day: Contest(name, url, "web", ["hackathon"], deadline=day, deadline_quote=f"Registration deadline: {day}", event_start=date(2027, 2, 6))  # noqa: E731
+    db = Database(":memory:")
+    for day in (date(2027, 1, 17), date(2027, 1, 7)):
+        for x in (site(day), listing) if site_first else (listing, site(day)):
+            db.save(x)
+    assert [r["deadline"] for r in db.query(status="all")] == ["2027-01-07"]
+
+
+def test_official_page_with_an_old_date_does_not_replace_the_platform_deadline(as_of):
+    """平台自己標了截止日的，官網寫得比較早常常是忘了改。"""
+    as_of(2026, 12, 28)
+    url, name = "https://hackzorb.example/", "HackZorb Robotics Hackathon 2027"
+    db = Database(":memory:")
+    db.save(Contest(name, url, "devpost", ["hackathon"], deadline=date(2027, 1, 17), deadline_quote="Submission period: Dec 1, 2026 - Jan 17, 2027"))
+    db.save(Contest(name, url, "web", ["hackathon"], deadline=date(2027, 1, 5), deadline_quote="Registration deadline: January 5, 2027"))
+    assert [r["deadline"] for r in db.query(status="all")] == ["2027-01-17"]

@@ -23,7 +23,7 @@ from .domains import BY_KEY, RELATED, classify, default_queries, ends_as_camp, h
 from .lists import contest_links, is_index, is_list, is_listing, link_name, list_links, name_on_list, names_contest, names_one, with_org
 from .models import Contest, Plan, RawItem
 from .net import FetchError, Fetcher, Link, canonical, untag
-from .series import ANNUAL, recurrence
+from .series import AGAIN, ANNUAL, recurrence
 from .sources import BY_KEY as SOURCE_BY_KEY
 from .sources.platforms import BHUNTR_MAX
 from .sources.societies import is_ours, owner
@@ -251,7 +251,7 @@ _PRAISE = re.compile(r"獲得|榮獲|恭喜|狂賀|捷報|脫穎而出|勇奪|[�
 _WON = re.compile(r"[中上裡之的,，、。」』)）\s]{0,3}(?:脫穎而出|榮獲|獲得|獲頒|勇奪|奪[下得冠]|拿下|表現)")
 # 「獲得前三名之隊伍將代表臺灣參加世界賽」是競賽辦法；「金牌1名、銀牌2名」「讓你的創意脫穎而出」「獲得教育部補助」「勇奪百萬獎金」是在介紹競賽。都不是誰得了獎
 _IF_WON = re.compile(r"獲得?[^。，,]{0,14}(?:隊伍|團隊|同學|作品|學生|選手|者)\s*(?:將|可|得|須|應)|奪[下得冠][^。，,]{0,6}(?:將|可|得|須|應)|表現(?:優異|優良|優秀|傑出|良好)者|"
-                     r"(?:[金銀銅]牌獎?|佳作)\s*[:：]?\s*(?:[\d一二三四五六七八九十]+\s*[名件隊組位]|[\d,]+\s*元)|[讓使助][^。，,]{0,14}脫穎而出|獲得?[^。，,]{0,14}(?:補助|經費|支持|贊助|指導|授權)|(?:勇奪|獲得|贏得|奪[下得])[^。，,]{0,8}獎金")
+                     r"(?:[金銀銅]牌獎?|佳作)(?:[、,，及和與\s]{0,2}(?:[金銀銅]牌獎?|佳作)){0,3}\s*(?:獎[金勵狀])?[共各計]{0,2}\s*[:：]?\s*(?:[\d一二三四五六七八九十數]+\s*[名件隊組位]|若干|[\d,]+\s*(?:元|[萬千]))|[讓使助][^。，,]{0,14}脫穎而出|獲得?[^。，,]{0,14}(?:補助|經費|支持|贊助|指導|授權)|(?:勇奪|獲得|贏得|奪[下得])[^。，,]{0,8}(?:獎金|大獎的機會)")
 _CALLING = re.compile(r"報名|徵件|收件|截止|組隊")
 # 「本系主辦之 2027 某某競賽即日起報名」「本屆某某競賽開始報名」
 _OURS = re.compile(r"(?:(?:本屆|[本此]次|本年度|今年度?)(?!的?(?:競賽|比賽|活動|大賽|賽事|徵件|報名|參賽|主題|獎))|由?[本該](?:系|校|院|所|會|中心)(?:主辦|承辦|協辦|舉辦|辦理)[之的]?)\s*")
@@ -259,13 +259,36 @@ _OURS = re.compile(r"(?:(?:本屆|[本此]次|本年度|今年度?)(?!的?(?:競
 _FIELD_ROW = re.compile(r"\S{0,6}(?:日期|時間|地點|項目|資格|對象|辦法|方式|組別|獎項|獎勵|規則|內容|說明|場地|時程|費用|期限|期間|截止日?)\s*[:：]")
 
 
-# 「本競賽每年舉辦」「歡迎相關科系組隊報名，競賽辦法如附件。」是說明，不是名稱
+# 「本競賽每年舉辦」「歡迎相關科系組隊報名，競賽辦法如附件。」是說明，不是名稱；「歡迎參加某某設計競賽。」裡面有名稱
 _SENTENCE = re.compile(r"[本此該這]|(?:歡迎|請|凡|為)(?!.*(?:[「『《【盃獎]|20\d\d|第.{1,4}屆)).*。$")
+# 「歡迎參加某某協會智慧機械設計競賽。」「為培育人才，某某協會舉辦某某設計競賽」：句子裡就有名稱，沒有自成一行的名稱時才用
+_HOSTED = re.compile(r"(?:歡迎|請|凡|為)[^。]*?(?:舉[辦行]|辦理|[主承]辦|參加)(?!\S{0,20}(?:單位|公[告布佈]|相關|各[項類]|校[內外]|所[訂定]|之|專業競賽|全國性|國際性|此次|下列))[^\s。，,；;：:本此該]{4,30}(?:競賽|大賽|挑戰賽|黑客松)")
+_ANY_SENTENCE = re.compile(r"[本此該這]|(?:歡迎|請|凡|為).*。$")
+# 句子或欄位裡寫明是哪一場：「本中心與某某協會共同辦理 2027 某某競賽」「活動項目：第 3 屆某某大賽」「說明：辦理『某某盃』」
+_NAME_IN = re.compile(r"(?:(?:20\d\d|1\d\d(?=\s?學?年))\s?(?:學?年度?\s?)?(?![學年起至到~/.\d-])|第.{1,4}屆|[「『《【])[^。，,；;：:]{2,30}?(?:競賽|比賽|大賽|挑戰賽|黑客松|[盃獎])|[^\s。，,；;：:本此該]{2,12}(?<!獎)盃")
+# 麵包屑的上一層：「首頁／2027 全國某某競賽／關於競賽」。選單上「歷屆競賽成果／最新消息」的上一行不是名稱
+_CRUMB = re.compile(r".*(?:競賽|比賽|大賽|挑戰賽|黑客松|[盃獎]|\b(?:competition|contest|challenge|hackathon|olympiad|cup)s?)(?:(?:官方)?網站|官網)?\W*$", re.I)
+_DATED = re.compile(r"20\d\d|1\d\d\s?學?年|第.{1,4}屆|盃")
+# 「歷年競賽資料」「國際競賽專區」「大專組競賽辦法」「Past Competitions」：整行都是這種字的是選單，不是名稱
+_MENU = re.compile(r"(?:歷[屆年]|往[屆年]|[本上下前]屆|過去|國際性?|國內外?|全國性?|校[內外]|系[內上]|各[項類]|相關|其[他它]|更多|最新|近期|熱門|大專|大學|高[中工]職?|國[中小]|研究所|學生|[\u4e00-\u9fff]{1,2}組|競賽|比賽|大賽|挑戰賽|賽事|資[料訊]|辦法|專區|成果|"
+                   r"作品|照片|花絮|媒體|報導|新聞|快訊|訊息|影[片音]|社群|動態|觀看|首頁|官網|報名|入口|規[則定章]|簡章|時程|日程|項目|場地|評分|標準|說明|介紹|列表|總覽|活動|公告|消息|表|20\d\d年?|[與及和、的\W_]|\b(?:past|previous|other|all|upcoming|our|more|about|related|the|student|competitions?|contests?|challenges?|hackathons?|events?|results?|rules|info|details)\b)+", re.I)
+
+
+# 「本系圓滿主辦首屆某某黑客松！」「感謝各校參加某某盃」：辦完了的消息，頁面上的截止日是別場的
+_STILL_CALLING = re.compile(r"(?:報名|徵件|收件|投稿|截止)[^。]{0,6}(?:延長|延期|展延|延至|至|到|中|開始|日期|期限)|(?:延長|延至|開放|開始|即日起)[^。]{0,4}(?:報名|徵件|收件|投稿)")  # 「感謝各界踴躍參與，某某競賽報名延長至1月31日！」還在招人
+_ASIDES = re.compile(r"[（(][^()（）]*[)）]")
+_DONE = re.compile(r"圓滿|落幕|順利(?:舉[辦行]|完成|結束)|感謝[^，。,]{0,12}(?:參[加與賽]|蒞臨|支持)")
+
+
+# 「本系學生參加某某競賽，獲金牌、銀牌及佳作各1件」：是成績，不是獎項名額
+_GOT = re.compile(r"(?:獲得?|得到|成績[^。，,]{0,6}|(?:學生|同學|團隊|隊伍)[^。]{0,24}(?:參加|參與)[^。]{0,40})[\s:：，,]{0,2}(?:[金銀銅]牌|佳作)")
+# 「本隊將代表臺灣參加某某競賽」「本系某某教授受邀擔任某某競賽評審」：說的是自己人，不是在招人
+_OUR_PEOPLE = re.compile(r"\W{0,3}(?:本(?:中心|公司|團隊|[隊系校院所班社會])|我[系校院])(?:(?!歡迎|邀請|鼓勵|開放|各校|全國|[主承合協]辦|辦理|舉辦)[^，。,「『《]){0,12}?(?:參加|參與|參賽|代表|受邀|擔任|榮獲|獲)")
 
 
 def _won(rows: list[str], i: int) -> bool:
     """這一行說的是誰得了獎。"""
-    row, after = _IF_WON.sub("", rows[i]), "".join(rows[i + 1:i + 3])[:24]
+    row, after = rows[i] if _GOT.search(rows[i]) else _IF_WON.sub("", rows[i]), "".join(rows[i + 1:i + 3])[:24]
     if _CALLING.search(row) and not re.search(r"恭喜|榮獲|狂賀|捷報", row):  # 還在招人
         return False
     return bool(_PRAISE.search(row) or _WON.match(after) and not _IF_WON.search(after) and not _CALLING.search(after))
@@ -284,12 +307,31 @@ def real_title(title: str, listed: str, text: str) -> str:
         return listed if not has_contest_word(title) and has_contest_word(listed) and title in listed else title
     rows = [ln.strip() for ln in text[:3000].splitlines()]
     # 「本系承辦 2027 某某競賽，歡迎報名」去掉前面幾個字就是名稱
-    lines = [listed, *(ln[m.end():] if (m := _OURS.match(ln)) else ln for i, ln in enumerate(rows) if (_OURS.match(ln) or not _SENTENCE.match(ln)) and not _FIELD_ROW.match(ln) and not _won(rows, i))]
+    lines, inside = [listed], []
+    first = next((i for i, ln in enumerate(rows) if has_contest_word(ln)), None)
+    # 整頁在講誰得了獎、誰去參賽：句子裡提到的名稱不是這一頁的。「賀！本系學生榮獲金牌」下一行才提到競賽的也算
+    told = first is not None and (is_news(rows[first]) or _won(rows, first) or bool(_OUR_PEOPLE.match(rows[first])) or first > 0 and len(rows[first - 1]) >= 6 and _won(rows, first - 1))
+    for i, ln in enumerate(rows):
+        ours, field = _OURS.match(ln), _FIELD_ROW.match(ln)
+        done = _DONE.search(_ASIDES.sub("", ln))
+        if done and not ours and not (done[0].startswith("感謝") and _STILL_CALLING.search(ln)) or _won(rows, i):  # 「本系承辦 2026 某某競賽，感謝各校參與」整頁說的就是它
+            if done and (after := re.split(r"[，,。！!；;]", _ASIDES.sub("", ln)[done.end():])[1:]) and has_contest_word(after[0]) and _STILL_CALLING.search(after[0]):
+                lines.append(after[0])  # 「首屆某某黑客松圓滿落幕，第二屆某某黑客松即日起開放報名！」
+            continue
+        if (ours or not (_ANY_SENTENCE if told else _SENTENCE).match(ln)) and not field:
+            lines.append(ln[ours.end():] if ours else ln)
+        elif told or _OUR_PEOPLE.match(ln):
+            continue
+        elif not field and _HOSTED.match(ln):
+            inside.append(ln)
+        elif _NAME_IN.search(ln, field.end()) if field else _NAME_IN.search(re.split(r"[，,。]", ln, maxsplit=1)[0]):  # 句子只看第一句：「本次競賽屬於國際級實作競賽，吸引…，某某盃協辦單位」說的不是某某盃
+            inside.append(ln)
+    lines += inside  # 自成一行的優先
     if not _VAGUE.match(title):  # 縮寫本身就是名稱的（USACO），只換成看得出是同一件事的
         lines = [ln for ln in lines if ln.startswith(title) or re.search(r"[\u4e00-\u9fff]盃|第\s*\S{1,4}\s*屆|20\d\d\s*[\u4e00-\u9fff]", ln)]
-    above = [a for a, ln in zip(rows, rows[1:]) if ln == title.strip()]  # 「首頁／2027 全國某某競賽／關於競賽」：上一層就是名稱
-    found = next((ln for ln in lines[:1] + above + lines[1:] if 6 <= len(ln) <= 90 and not _VAGUE.match(ln) and has_contest_word(ln) and not is_news(ln)
-                  and norm_name(clean_name(ln)) != "競賽"), title)
+    above = [a for a, ln in zip(rows, rows[1:]) if ln == title.strip() and _CRUMB.match(a) and (_DATED.search(a) or len(re.sub(r"\W", "", _MENU.sub("", re.sub(r"專題|製作|實[作務]|(?:官方)?網站|官網", "", a)))) >= 4)]
+    named = [ln for ln in lines[:1] + above + lines[1:] if 6 <= len(ln) <= 90 and not _VAGUE.match(ln) and has_contest_word(ln) and not is_news(ln) and norm_name(clean_name(ln)) != "競賽"]
+    found = next((ln for ln in named if not _MENU.fullmatch(ln)), named[0] if named else title)
     return _next_edition(found, rows)
 
 
@@ -541,7 +583,7 @@ def from_rules(item: RawItem, title: str, text: str, named: bool = False) -> Con
     recur, note = recurrence(name, text)
     if recur < 2 and (m := _NTH.search(f"{page} {item.title}" if item.via else page)) and (seen := recurrence(m[0]))[0] > recur:  # 名稱沒留下屆次，但頁面標題有寫
         recur, note = seen
-    if not recur and not due and not start and not item.structured and (day := published(text, item.url, title)) and (date.today() - day).days > STALE_NOTICE:
+    if (not recur or recur < ANNUAL and AGAIN.search(note)) and not due and not start and not item.structured and (day := published(text, item.url, title)) and (date.today() - day).days > STALE_NOTICE:
         return None  # 半年前的公告，沒寫截止日，也看不出每年辦
     over = None if item.structured or due or start or ended or shut else decided(f"{name} {title}", text, item.url)
     if (over or is_news(page)) and not item.structured and not due and not start:  # 賽後新聞、已公布得獎者的官網：每年辦的留著提醒下一屆，標成已結束；其餘不收

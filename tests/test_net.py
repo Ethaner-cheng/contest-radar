@@ -36,3 +36,13 @@ def test_canonical():
 def test_html_to_text():
     title, text = html_to_text("<title>T</title><meta name=description content='報名至'><nav>選單</nav><main>內容<script>x()</script></main>")
     assert title == "T" and "內容" in text and "報名至" in text and "x()" not in text
+
+
+def test_crossed_out_text_is_not_read():
+    """延期的時候常把舊的日期劃掉，旁邊寫新的：劃掉的不算數。"""
+    for old in ("<del>2027/1/5</del>", "<s>2027/1/5</s>", "<strike><b>2027/1/5</b></strike>", "<span style='color:red; text-decoration: line-through;'>2027/1/5</span>", "<span style='TEXT-DECORATION-LINE:LINE-THROUGH'>2027/1/5</span>"):
+        text = html_to_text(f"<title>T</title><main><p>報名截止：{old} 2027/1/15</p><p>歡迎參加</p></main>")[1]
+        assert "2027/1/5" not in text and "2027/1/15" in text and "歡迎參加" in text, old
+    # 標籤忘了關，不能把後面整頁都當成劃掉的
+    long = "".join(f"<p>第 {i} 項規則說明文字</p>" for i in range(60))
+    assert "第 59 項" in html_to_text(f"<title>T</title><main><p>甲</p><s>2027/1/5{long}</main>")[1]

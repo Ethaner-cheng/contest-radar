@@ -245,7 +245,7 @@ def test_closed_button_or_window(text):
 
 
 @pytest.mark.parametrize("text", [
-    "【Zorb 盃 2026】得獎名單－基金經理人挑戰賽\n恭喜得獎的參賽者！獎狀將於明年三月核發。\n巡迴課程 {}",
+    f"【Zorb 盃 {(TODAY - timedelta(days=75)).year}】得獎名單－基金經理人挑戰賽\n恭喜得獎的參賽者！獎狀將於明年三月核發。\n巡迴課程 {{}}",
     "WINNERS ANNOUNCEMENT\nThe Zorb hackathon has been won by the team from Trondheim! The press conference was on {}.",
 ])
 def test_results_are_out_and_nothing_is_coming(text):
