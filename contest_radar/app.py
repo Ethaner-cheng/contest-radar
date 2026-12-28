@@ -27,6 +27,8 @@ from .sources import BY_KEY as SOURCE_BY_KEY
 from .sources import SOURCES
 
 STATIC = Path(__file__).parent / "static"
+# Windows 判斷檔案類型時會看登錄檔。被別的軟體改過的電腦會把 .js 當成純文字，瀏覽器就不執行，整個畫面都不能按。
+_MIME = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 LOCAL = {"127.0.0.1", "localhost", "[::1]", "::1"}
 RECUR = {2: "歷年舉辦", 1: "可能例行舉辦"}
 Status = Literal["open", "soon", "next", "closed", "all"]
@@ -105,6 +107,9 @@ def create_app(cfg: Settings, db: Database | None = None) -> FastAPI:
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"
         r.headers.setdefault("Cache-Control", "no-cache")
+        path = Path(request.url.path)
+        if path.parts[1:2] == ("static",) and path.suffix in _MIME and r.status_code < 400:
+            r.headers["Content-Type"] = _MIME[path.suffix]
         return r
 
     @app.get("/api/meta")
@@ -218,7 +223,7 @@ def create_app(cfg: Settings, db: Database | None = None) -> FastAPI:
 
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", media_type="text/html")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

@@ -42,9 +42,13 @@ git clone https://github.com/Ethaner-cheng/contest-radar.git
 uv run python -m contest_radar
 ```
 
-瀏覽器會開啟 http://127.0.0.1:8765 。第一次會先安裝套件。按 Ctrl+C 結束。如果連接埠被其他程式占用，改執行 `uv run python -m contest_radar serve --port 8766`。
+瀏覽器會開啟 http://127.0.0.1:8765 。第一次會先安裝套件，約需幾分鐘。使用時不要關掉黑色視窗，按 Ctrl+C 結束。
 
-**更新到新版。** 先關掉程式，用 git 下載的執行 `git pull`；下載 ZIP 的重新下載，再把舊資料夾裡的 `data` 與 `.env` 複製過去。判斷規則有改時，更新後第一次開啟會重新整理清單，競賽多時約需一分鐘，整理完才會開啟瀏覽器。
+從網路下載的檔案，Windows 第一次開啟時可能會跳出安全提醒。請先確認檔案是從上面的專案頁面下載的再繼續；不想用雙擊的，在專案資料夾執行上面的指令，效果相同。
+
+如果連接埠被其他程式占用，改執行 `uv run python -m contest_radar serve --port 8766`。
+
+**更新到新版。** 先關掉程式，用 git 下載的執行 `git pull`；下載 ZIP 的重新下載並解壓縮，再把舊資料夾裡的 `data` 與 `.env` 整個複製到新資料夾。新資料夾裡如果已經有 `data`（開過一次就會有），先把它刪掉再複製，兩份混在一起會讀不到收藏。判斷規則有改時，更新後第一次開啟會重新整理清單，競賽多時約需一分鐘，整理完才會開啟瀏覽器。
 
 ### 搜尋與查看
 
@@ -105,6 +109,8 @@ Register-ScheduledTask -TaskName "競賽雷達每日更新" -Action $do -Trigger
 
 沒有 Claude 金鑰時會用本機的 [Ollama](https://ollama.com/)；兩者都沒有就只用規則整理。
 
+電腦的環境變數裡已經有 `ANTHROPIC_API_KEY` 時（例如為了別的工具設過），就算沒有建立 `.env`，或在 `.env` 裡留空，也會使用 Claude 並計費。不想用時，請在 `.env` 把 `AI_PROVIDER` 設成 `ollama` 或 `none`，或在搜尋前取消勾選「用 AI 整理內容」。
+
 使用 Claude 前請留意：
 
 - 預設模型是 `claude-opus-5-6`，每次搜尋最多整理 30 筆，粗估 1 美元上下，整理過的頁面不會重複計費；每日更新也勾選 Claude 的話，每天都會多一次。實際費用以 Claude Console 為準，可用 `AI_LIMIT` 調低筆數，或用 `ANTHROPIC_MODEL` 換模型。
@@ -116,7 +122,7 @@ Register-ScheduledTask -TaskName "競賽雷達每日更新" -Action $do -Trigger
 按左側的「使用回饋」，或在競賽旁邊按「回報有誤」。
 
 1. 回饋先存在你的電腦，不會自動傳給任何人。
-2. 按「到 GitHub 送出」會開啟已填好內容的 GitHub 頁面，看過再按送出。需要 GitHub 帳號，內容會公開。
+2. 按「到 GitHub 送出」會開啟已填好內容的 GitHub 頁面，看過再按送出。開啟頁面時內容就會傳給 GitHub，按送出後才會公開。需要 GitHub 帳號。
 3. 沒有帳號時按「複製內容」，直接傳給開發者。
 
 「附上版本與搜尋條件」包含版本、作業系統、AI 引擎、搜尋文字與搜尋時的提醒，不含帳號名稱、檔案路徑或金鑰。送出前可以看到完整內容，也可以取消勾選。
@@ -124,7 +130,7 @@ Register-ScheduledTask -TaskName "競賽雷達每日更新" -Action $do -Trigger
 ## 隱私
 
 - 工具沒有帳號、沒有追蹤，也不會把使用紀錄傳給開發者。
-- 你的搜尋文字會送到搜尋引擎與 Bluesky、Devpost 等來源。設定 Tavily、YouTube 或 Claude 金鑰後，也會送到該服務。
+- 你的搜尋文字會送到 Yahoo 搜尋與 Bluesky、Devpost 等來源。免金鑰搜尋用非官方套件 ddgs，以一般瀏覽器的身分查詢 Yahoo；不想這樣時，請設定 `TAVILY_API_KEY`，改用官方搜尋 API。設定 Tavily、YouTube 或 Claude 金鑰後，也會送到該服務。
 - 使用 Ollama 時，AI 整理在你的電腦上完成。
 
 ## 使用前要知道的限制
@@ -147,7 +153,7 @@ Register-ScheduledTask -TaskName "競賽雷達每日更新" -Action $do -Trigger
 
 ## 資料放在哪裡
 
-所有搜尋結果、收藏、回饋與快取都在 `data/contests.db`。刪除這個檔案就會清空全部紀錄。`data/` 與 `.env` 已排除在版本控制之外，不會跟著程式碼上傳。
+所有搜尋結果、收藏、回饋與快取都在 `data` 資料夾。`contests.db` 和旁邊的 `contests.db-wal`、`contests.db-shm` 是一組，不要只複製其中一個。要備份或清空全部紀錄時，請先關閉程式，再複製或刪除整個 `data` 資料夾。`data/` 與 `.env` 已排除在版本控制之外，不會跟著程式碼上傳。
 
 ## 開發
 

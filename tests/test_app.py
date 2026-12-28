@@ -139,3 +139,10 @@ def test_second_window_says_why_it_cannot_open(monkeypatch, capsys, cmd):
     monkeypatch.setattr("sys.argv", ["contest-radar", cmd])
     assert cli.main() == 1
     assert "另一個視窗" in capsys.readouterr().out
+
+
+def test_page_works_when_windows_has_wrong_file_types(client, monkeypatch):
+    """Windows 依登錄檔判斷檔案類型。被別的軟體改過的電腦會把 .js 當成純文字，瀏覽器不執行，整個畫面都不能按。"""
+    monkeypatch.setattr("starlette.responses.guess_type", lambda *a, **k: ("text/plain", None))
+    kinds = {p: client.get(p).headers["content-type"].split(";")[0] for p in ("/", "/static/app.js", "/static/style.css", "/static/icon.svg")}
+    assert kinds == {"/": "text/html", "/static/app.js": "text/javascript", "/static/style.css": "text/css", "/static/icon.svg": "image/svg+xml"}
