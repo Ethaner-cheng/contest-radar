@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 import zlib
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -344,16 +345,34 @@ _CHROME = {"nav", "footer", "aside", "header"}
 # 不是內文。沒有 form：許多學校與政府網站（ASP.NET）把整頁包在 form 裡
 _NOT_TEXT = {"script", "style", "noscript", "nav", "footer", "aside", "svg", "iframe", "template", "select", "button", "input", "textarea", "datalist"}
 MAX_LINKS = 800
+FILE = r"\.(?:pdf|docx?|pptx?|xlsx?|od[ts]|zip|rar|7z|jpe?g|png|gif|webp|svg|mp[34]|ics)"
+# 分享鈕、社群帳號、圖片與附件，不是介紹某一場的網頁
+_NOT_A_PAGE = re.compile(r"^https?://(?:[\w-]+\.)*(?:(?:facebook|instagram|threads|twitter|x|linkedin|pinterest|plurk|youtube|whatsapp|reddit|weibo|line|t|telegram|wa|addtoany|tiktok|flickr|spotify|vimeo|discord)\.(?:com|net|me)|youtu\.be|lin\.ee|discord\.gg|bsky\.app)(?:[/?]|$)|"
+                         rf"[?&]share=|{FILE}(?:\?|$)", re.I)
 
 
 class Page(BeautifulSoup):
     """標籤一直沒關閉時，先關掉最裡面的。不然包了幾萬層，每讀一個連結都要從頭走到底。"""
 
+    def reset(self):
+        super().reset()
+        self.early = Counter()  # 先關掉的標籤各有幾個
+
     def handle_starttag(self, name, *a, **k):
         if len(self.tagStack) > MAX_DEPTH:
             self.endData()
+            self.early[self.currentTag.name] += 1
             self.popTag()
         return super().handle_starttag(name, *a, **k)
+
+    def handle_endtag(self, name, *a, **k):
+        if self.early[name]:  # 這是先關掉的那一個的結尾，不能拿去關外層同名的，否則後面的內容會跑到內文外面
+            self.endData()
+            self.early[name] -= 1
+            return
+        super().handle_endtag(name, *a, **k)
+        if len(self.tagStack) < MAX_DEPTH:
+            self.early.clear()
 
 
 def _words(tag: Tag) -> str:
@@ -392,6 +411,8 @@ def links_of(tags: list[Tag], base: str) -> list[Link]:
             continue
         text, under = clean(_words(a)) or clean(a.get("aria-label") or a.get("title")), None
         if not text or _READ_MORE.fullmatch(text):
+            if _NOT_A_PAGE.search(url):  # 也不能算進「同一個標題底下有幾個連結」，否則卡片上的分享圖示會讓整張卡片被當成一區
+                continue
             box, label, text = a, text, ""
             for _ in range(4):
                 if (box := box.parent) is None:

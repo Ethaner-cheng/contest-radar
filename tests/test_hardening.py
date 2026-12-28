@@ -305,6 +305,14 @@ def test_malformed_page_is_quick_and_complete(page, links):
     assert got[0][1].endswith("報名截止") and len(got[0][2]) == links
 
 
+@pytest.mark.parametrize("one", ["<p>一段<div><b>字</b></div>", "<li><section><span>字</span></section>", "<font><div><i>字</i><b>字</b></div>"])
+def test_text_after_many_unclosed_tags_is_kept(one):
+    """舊網頁常有幾百個沒關閉的 <p>，中間夾著正常的 <div>：後面的內容與連結都要讀得到。"""
+    page = "<body><div id=wrap><main><p>開頭</p>" + one * 700 + "<p>報名截止：2027年3月5日</p><a href='/last'>甲乙盃機器人競賽</a></main></div></body>"
+    _, text, links = read_html(page, base="https://a.tw/")
+    assert text.startswith("開頭") and "報名截止：2027年3月5日" in text and [(x.url, x.main) for x in links] == [("https://a.tw/last", True)]
+
+
 def test_read_more_links_still_take_the_heading_beside_them():
     cards = "".join(f'<div><h3>第{i}屆機器人競賽</h3><p>說明</p><a href="/{i}">more</a></div>' for i in range(3))
     assert [x.text for x in read_html(f"<main>{cards}</main>", base="https://a.tw/")[2]] == [f"第{i}屆機器人競賽" for i in range(3)]
@@ -415,3 +423,10 @@ def test_page_does_not_wait_for_a_local_ai_that_is_not_installed(monkeypatch, ur
     monkeypatch.setattr(ai.httpx, "get", get)
     assert ai._pick_ollama(Settings(ollama_url=url)) is None
     assert seen[0].connect <= wait and seen[0].read == 3
+
+
+@pytest.mark.parametrize("line", ["報名截止 " + "(" * 12_000, "報名截止" * 15_000, "Registration deadline " * 2_700, "報名截止 " * 3_000 + "(open" * 3_000, "2027/1/1 " + "deadline " * 6_000],
+                         ids=["左括號", "中文標籤", "英文標籤", "標籤加括號", "夾在兩個日期中間"])
+def test_one_long_line_of_labels_is_quick(line):
+    """一整行都是「報名截止」或左括號：每個標籤都把整行重看一遍的話，一頁要好幾分鐘。"""
+    assert cpu(lambda: find_deadline(f"2027 火箭設計競賽\n{line} 2027/1/15")) < 3

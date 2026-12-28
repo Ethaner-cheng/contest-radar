@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 from .dates import last_day, latest_year, long_past
 from .db import _BARE, _SPONSOR, _letters, clean_name, norm_name, topic_only
 from .domains import has_contest_word, is_news, is_org_home, without_topics
-from .net import Link, canonical
+from .net import FILE, Link, canonical
 from .sources.web import _SKIP, social_of
 
 # 搜尋結果頁與入口網站，不是單一競賽。
@@ -84,7 +84,7 @@ def not_one(title: str, name: str, text: str, url: str, dated: bool) -> bool:
 
 
 # ---- 順著連結找個別競賽 ----
-_FILE = re.compile(r"\.(?:pdf|docx?|pptx?|xlsx?|od[ts]|zip|rar|7z|jpe?g|png|gif|webp|svg|mp[34]|ics)$", re.I)
+_FILE = re.compile(rf"{FILE}$", re.I)
 # 表單、雲端硬碟、短網址，不是介紹競賽的網頁
 _NO_PAGE = re.compile(r"(?:^|\.)(?:docs\.google\.com|drive\.google\.com|forms\.gle|wufoo\.com|surveycake\.com|dropbox\.com|goo\.gl|bit\.ly|reurl\.cc|lihi\d?\.(?:cc|com)|linktr\.ee)$")
 _AWARD = re.compile(r"獎(?!學|助|勵|狀|品|金)|盃|第\s*\S{1,4}\s*屆|thon\b|\b(?:cup|prize|bowl)\b", re.I)

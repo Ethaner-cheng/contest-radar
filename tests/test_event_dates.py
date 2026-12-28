@@ -4,10 +4,11 @@ from datetime import date, timedelta
 
 import pytest
 
-from contest_radar.dates import find_deadline, find_event, says_closed
+from contest_radar.dates import find_deadline, find_event, results_out, says_closed
 from contest_radar.db import Database
 from contest_radar.models import Contest, RawItem
-from contest_radar.pipeline import from_rules
+from contest_radar.pipeline import from_rules, read_deadline
+
 
 TODAY = date.today()
 GONE, SOON = TODAY - timedelta(days=7), TODAY + timedelta(days=60)
@@ -153,6 +154,50 @@ def test_rebuild_marks_a_closed_yearly_contest(tmp_path):
     d.close()
 
 
+def test_rebuild_corrects_days_that_were_read_wrongly(tmp_path, as_of):
+    """舊規則讀錯、已經存進清單的活動日與梯次，更新後要跟著改；平台提供的日期不動。"""
+    as_of(2027, 4, 10)
+    d, about = Database(tmp_path / "x.db"), "機械競賽，歡迎大專校院機械系與工程相關科系的同學組隊參加，詳細辦法請參考附件簡章，並請把握時間完成線上登錄。"
+    wrong = date(2028, 3, 20)
+    rows = {
+        "https://a.tw/1": Contest("2027 甲乙機械設計競賽", "https://a.tw/1", "web", ["mechanical"], event_start=wrong, event_end=wrong),
+        "https://b.tw/1": Contest("第12屆丙丁結構分析競賽", "https://b.tw/1", "web", ["mechanical"], deadline=date(2027, 5, 31), deadline_quote="第二輪：2027-05-31",
+                                  rounds=[(date(2026, 11, 30), "第一輪"), (date(2027, 5, 31), "第二輪")]),
+        "https://zorb.devpost.com/": Contest("Zorb Robot Hackathon", "https://zorb.devpost.com/", "devpost", ["robotics"], event_start=wrong, event_end=wrong),
+    }
+    texts = {"https://a.tw/1": f"2027 甲乙機械設計競賽\n{about}\n報名截止：11月30日\n比賽日期：3月20日",
+             "https://b.tw/1": f"第12屆丙丁結構分析競賽\n{about}\n第一輪報名截止：2026年11月30日\n第二輪作品繳交截止：2027年5月31日",
+             "https://zorb.devpost.com/": f"Zorb Robot Hackathon\n{ABOUT}\nThe hackathon will be held on March 20, 2027."}
+    for url, c in rows.items():
+        d.save(c)
+        d.save_page(url, c.name, texts[url])
+    assert len(d.query(status="open")) == 3
+    d._c.execute("PRAGMA user_version=1")
+    d._c.commit()
+    d.close()
+    d = Database(tmp_path / "x.db")
+    got = {r["name"]: (r["event_start"], r["deadline"], r["rounds"]) for r in d.query(status="all")}
+    still = [r["name"] for r in d.query(status="open")]
+    d.close()
+    assert got["2027 甲乙機械設計競賽"][0] == "2027-03-20"
+    assert got["第12屆丙丁結構分析競賽"][1:] == ("2026-11-30", [])
+    assert got["Zorb Robot Hackathon"][0] == "2028-03-20" and still == ["Zorb Robot Hackathon"]
+
+
+def test_new_day_on_the_same_page_replaces_the_old_one(tmp_path):
+    """主辦改期、改成只有一次收件，重讀同一頁就要跟著改；別的網頁寫的不能蓋過去。"""
+    d, url = Database(tmp_path / "x.db"), "https://zorb.example/"
+    one = lambda u, day, **k: d.save(Contest("Zorb Mobility Challenge", u, "web", ["autonomous"], event_start=day, event_end=day, **k))  # noqa: E731
+    day = lambda: [(r["event_start"], r["event_end"]) for r in d.query(status="all")]  # noqa: E731
+    one(url, SOON)
+    moved = SOON + timedelta(days=30)
+    one("https://news.example/1", moved)
+    assert day() == [(SOON.isoformat(), SOON.isoformat())]
+    one(url, moved)
+    assert day() == [(moved.isoformat(), moved.isoformat())]
+    d.close()
+
+
 @pytest.mark.parametrize("a, b, same", [
     (("Zorb Defense Tech Hackathon — Oslo · 2027", "https://hub.example/events/zorb-defense-tech-hackathon-oslo-2027"), ("Zorb Defense Tech Hackathon - Brno · 2027", "https://hub.example/events/zorb-defense-tech-hackathon-brno-2027"), False),
     (("Zorb Robot Hackathon: Sim to Real (East Coast)", "https://luma.com/aaa111"), ("Zorb Robot Hackathon: Sim to Real (West Coast)", "https://luma.com/bbb222"), False),
@@ -174,3 +219,52 @@ def test_long_runs_of_symbols_or_labels_stay_quick(line):
     start = time.process_time()
     find_deadline(text), find_event(text), says_closed(text)
     assert time.process_time() - start < 1
+
+
+@pytest.mark.parametrize("line", ["The contest was hosted in person on {} at\nZorb Hall\n, the annual materials conference.", "The competition was held on {} in Trondheim."])
+def test_contest_that_was_held(line):
+    """「was hosted on 某日」：已經辦完了，不能列成還能報名。"""
+    text = f"Zorb Dome Contest\n{line.format(GONE.strftime('%B %d, %Y'))}\nDetails on the next contest will be shared this coming spring."
+    assert find_event(text) == (GONE, GONE)
+
+
+@pytest.mark.parametrize("line", [
+    "Last year the contest was held on {}. Registration for this year is now open.",
+    "The award ceremony was held on {}.",
+])
+def test_an_earlier_round_does_not_close_the_new_one(line):
+    assert find_event(f"Zorb Dome Contest\n{line.format(GONE.strftime('%B %d, %Y'))}") is None
+
+
+@pytest.mark.parametrize("text", [
+    f"{ABOUT}\n" + "Rules and eligibility for all student teams. " * 60 + "\nSubmit Now (Closed)\nJudging Criteria",
+    f"{ABOUT}\nThe 2020 season is over.\nIf your team needs software, fill out the software request form.\nThe period to request software has closed.",
+])
+def test_closed_button_or_window(text):
+    assert read_deadline("Zorb Hackathon", text, "https://zorb.example/hack").closed
+
+
+@pytest.mark.parametrize("text", [
+    "【Zorb 盃 2026】得獎名單－基金經理人挑戰賽\n恭喜得獎的參賽者！獎狀將於明年三月核發。\n巡迴課程 {}",
+    "WINNERS ANNOUNCEMENT\nThe Zorb hackathon has been won by the team from Trondheim! The press conference was on {}.",
+])
+def test_results_are_out_and_nothing_is_coming(text):
+    """已公布得獎者、頁面上的日期也都過了兩個月：辦完了。"""
+    last = TODAY - timedelta(days=75)
+    assert results_out(text.format(last.isoformat())) == last
+    assert results_out(text.format((TODAY - timedelta(days=20)).isoformat())) is None   # 才剛過
+    assert results_out(text.format(last.isoformat()) + f"\n{SOON.isoformat()} 線上活動") is None   # 還有之後的日期
+    assert results_out(text.format(last.isoformat()) + "\n新一屆即日起報名") is None
+
+
+@pytest.mark.parametrize("text", ["得獎名單將於 {} 公布", "榮譽看板 評審標準 {}", "Winners will be announced on {}.",
+                                  "{} 教育委員會修正通過\n決選:依複選評定總成績,核定分組得獎名單,特優獎一名。", "{} 修正\n由評審委員決定得獎名單\n獎勵方式"])  # 競賽辦法裡的評選方式
+def test_results_that_are_only_promised(text):
+    assert results_out(text.format((TODAY - timedelta(days=75)).isoformat())) is None
+
+
+def test_finished_contest_page_is_not_listed_as_open():
+    body = f"{ABOUT}\nWINNERS ANNOUNCEMENT\nThe Zorb hackathon has been won by the team from Trondheim! The press conference was on {(TODAY - timedelta(days=75)).isoformat()}."
+    assert from_rules(RawItem("web", "https://zorb.example/hack", "Zorb Hackathon"), "Zorb Hackathon", body) is None
+    c = from_rules(RawItem("web", "https://zorb.example/hack", "Zorb Hackathon"), "Zorb Hackathon", body + "\nThe hackathon is held annually since 2015.")  # 每年辦的留著等下一屆
+    assert c.event_end == TODAY - timedelta(days=75) and c.recur == 2

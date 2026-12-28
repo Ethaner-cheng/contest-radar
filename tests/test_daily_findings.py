@@ -6,8 +6,9 @@ import pytest
 from contest_radar.db import Database, clean_name, norm_name
 from contest_radar.dates import find_event
 from contest_radar.models import Contest, RawItem
-from contest_radar.pipeline import from_rules
+from contest_radar.pipeline import from_rules, merge_ai
 from contest_radar.sources import luma
+from tests.test_pipeline import extraction
 from tests.test_sources import page
 
 NEXT = date.today().year + 1
@@ -117,3 +118,73 @@ def test_art_contest_on_a_hackathon_platform(title, kept):
     """登在黑客松平台上的畫圖、攝影比賽，不能因為平台預設的標籤就算成黑客松。"""
     item = RawItem("devpost", "https://zorvex.devpost.com/", title, structured=True, hints=("hackathon",), deadline=date.today() + timedelta(days=20))
     assert (from_rules(item, title, "") is not None) is kept
+
+
+# ---- 2026-12-28 ----
+
+@pytest.mark.parametrize("title, want", [
+    ("【徵件報名】2027 ZORV TAIWAN 創新應用獎 ZORV TAIWAN Innovation Awards|某某活動平台", "2027 ZORV TAIWAN 創新應用獎"),
+    ("【熱烈報名中】2027 甲乙無人機競賽", "2027 甲乙無人機競賽"),
+    ("【甲乙盃徵件】歡迎大專學生組隊參加", "甲乙盃"),  # 括號裡就是名稱的，不能拿掉
+    ("Tabular Zorvex Challenge: SAR 10,000 prizes, due Dec 28", "Tabular Zorvex Challenge"),
+    ("Zorvex Engineering Contest: Robots, Drones and Prizes", "Zorvex Engineering Contest: Robots, Drones and Prizes"),
+])
+def test_label_or_prize_line_around_the_name(title, want):
+    assert clean_name(title).startswith(want) and "徵件報名" not in clean_name(title) and "due" not in clean_name(title)
+
+
+def test_menu_page_under_a_contest_of_its_own():
+    """「首頁／競賽計畫／2027 全國某某競賽／關於競賽」：上一層就是名稱，不能拿選單上的「徵件計畫資料」或別場競賽。"""
+    menu = f"關於計畫\n計畫團隊\n徵件計畫資料\n競賽計畫\n{NEXT}丙丁電腦輔助設計軟體競賽\n{NEXT}全國大學校院甲乙晶片設計競賽\n活動花絮\n"
+    c = read("關於競賽", f"跳到主要內容區塊\n{menu}:::\n首頁\n競賽計畫\n{NEXT}全國大學校院甲乙晶片設計競賽\n關於競賽\n關於競賽\n競賽目的\n鼓勵大專學生學習積體電路設計，培養晶片設計能力。", "https://proj.zorv.edu.tw/soc/cl.aspx?n=6")
+    assert c and c.name == f"{NEXT}全國大學校院甲乙晶片設計競賽"
+
+
+def test_menu_page_called_about_the_contest():
+    """頁面標題只寫「關於競賽」：用內文裡網站自己的名稱。"""
+    c = read("關於競賽", "跳到主要內容區塊\n搜尋\n關於競賽\n競賽介紹／辦法\n競賽消息\n競賽時程\n競賽報名及查詢\n歷屆試題\n大學校院甲乙晶片設計競賽\n研究所數位電路設計組", "https://proj.zorv.edu.tw/chip/cl.aspx?n=1")
+    assert c and c.name == "大學校院甲乙晶片設計競賽"
+    # 內文只有說明，沒有名稱：不能把整句話當成名稱
+    c = read("關於競賽", "歡迎機器人、自動化相關科系組隊報名，競賽辦法與報名表如附件。\n報名截止：1月15日", "https://proj.zorv.edu.tw/robot/cl.aspx?n=1")
+    assert not c or not c.name.startswith("歡迎")
+    c = read("公告", f"歡迎報名參加「{NEXT}全國甲乙機器人競賽」。\n報名截止：{NEXT}年1月15日", "https://proj.zorv.edu.tw/robot/cl.aspx?n=2")
+    assert c.name == f"{NEXT}全國甲乙機器人競賽"
+
+
+@pytest.mark.parametrize("card, title, text, want", [
+    (f"06 Jan {NEXT} → 08 Jan {NEXT} zTech | Live at ZES {NEXT} Challenge · Innovation Las Vegas , United States", f"zTech | Live at ZES {NEXT} — Zorv Events",
+     f"zTech | Live at ZES {NEXT} is an international pitch competition in Las Vegas on dual-use technologies.\nCategories\nInnovation\nChallenge\nScope\nDual (Civil / DefSec)\nAbout\n"
+     f"zTech | Live at ZES {NEXT} is an international pitch competition in Las Vegas on dual-use technologies. Run by the US Army's zTech programme, it is open to teams of all sizes. Key topics include robotics.", (date(NEXT, 1, 6), date(NEXT, 1, 8))),
+    # 只有分類寫 Challenge，內容是展示會
+    (f"25 Jan {NEXT} → 26 Jan {NEXT} UGV Winter demonstration Challenge · Drones / Robotics", f"UGV Winter demonstration {NEXT} — Zorv Events",
+     "UGV Winter Demonstration is an international demonstration on unmanned ground vehicles for the armed forces.\nCategories\nDrones / Robotics\nChallenge\nAbout", None),
+])
+def test_event_card_as_link_text(card, title, text, want):
+    """列表頁的連結文字是一整張卡片：日期、名稱、分類、地點。"""
+    c = read(title, text, "https://events.zorv.example/event/1", via="https://events.zorv.example/")
+    c = from_rules(RawItem("web", "https://events.zorv.example/event/1", card, via="https://events.zorv.example/"), title, text)
+    assert (c and (c.event_start, c.event_end)) == want
+    assert not c or not c.name.startswith("06 Jan") and "Las Vegas" not in c.name
+
+
+def test_page_already_announces_the_next_edition(as_of):
+    """別的網站連過來寫的是第二十一屆，頁面已經在公告第 22 屆。"""
+    as_of(2026, 12, 28)
+    text = "最新消息\n2026-11-05\n置頂\n[~重要公告~]第22屆甲乙訊號處理創思設計競賽 - 線上說明會"
+    c = from_rules(RawItem("web", "https://dsp.zorv.edu.tw/", "第二十一屆甲乙訊號處理創思設計競賽"), "最新消息 | DSP", text)
+    assert c and c.name == "第22屆甲乙訊號處理創思設計競賽" and "electronics" in c.domains
+
+
+def test_how_long_a_score_is_kept_is_not_a_deadline():
+    text = f"甲乙積體電路應用技能競賽\n競賽成績採認說明\n四、術科成績保留期限\n至{NEXT}年12月31日止。\n五、學科補考辦理方式"
+    c = read("甲乙積體電路應用技能競賽", text)
+    assert c and c.deadline is None
+
+
+def test_ai_takes_the_first_day_of_the_event_for_the_deadline():
+    """「Date: 10/30 — 隔年 1/30」是活動期間；AI 把第一天當成截止日。"""
+    text = f"Zorvex Engineering Hackathon\nDate:\n{NEXT}-10-30 — {NEXT + 1}-01-30\nLocation:\nOnline\nThis hackathon calls for smart electronics."
+    base = read("Zorvex Engineering Hackathon", text)
+    assert base.event_start == date(NEXT, 10, 30)
+    said = lambda quote: merge_ai(base, extraction(deadline=f"{NEXT}-10-30", deadline_quote=quote), text)  # noqa: E731
+    assert said(f"{NEXT}-10-30 — {NEXT + 1}-01-30").deadline is None

@@ -55,6 +55,22 @@ def test_card_with_a_few_buttons_keeps_its_heading():
     assert [(x.text, x.url[-6:]) for x in links] == [(f"{y} 甲乙盃機器人競賽", f"{y}/{p}") for y in (2098, 2099) for p in "abc"]
 
 
+SHARE = ("https://www.facebook.com/sharer/sharer.php?u=1", "https://social-plugins.line.me/lineit/share?url=1", "https://twitter.com/intent/tweet?url=1", "https://www.threads.net/intent/post?text=1", "https://t.me/share/url?url=1")
+
+
+@pytest.mark.parametrize("extra", [
+    "".join(f"<a href='{u}'><i class='icon'></i></a>" for u in SHARE),                                                  # 只有圖示的分享鈕
+    "".join(f"<a href='/files/{n}.pdf'><img src='pdf.png'></a>" for n in ("簡章", "報名表", "切結書")),                      # 只有圖示的附件
+    "<a href='https://www.facebook.com/zorb'><i></i></a><a href='https://www.instagram.com/zorb'><i></i></a><a href='https://www.youtube.com/@zorb'><i></i></a>",
+    "".join(f"<a href='https://{u}'><i></i></a>" for u in ("www.tiktok.com/@zorb", "discord.gg/zorb", "bsky.app/profile/zorb", "www.flickr.com/photos/zorb", "open.spotify.com/show/zorb", "vimeo.com/zorb")),
+], ids=["分享鈕", "附件", "社群帳號", "其他社群帳號"])
+def test_icons_on_a_card_do_not_hide_it(extra):
+    """海報的連結沒有文字，要靠旁邊的標題；同一張卡片上的分享鈕也沒有文字，不能因此以為標題是整區的，把每一場都丟掉。"""
+    card = "<div><a href='/event/{0}'><img src='/{0}.jpg'></a><h3>{0} 甲乙盃機器人競賽</h3><p>機械競賽</p><div>" + extra + "</div></div>"
+    links = read_html(f"<main><h1>競賽資訊</h1>{''.join(card.format(y) for y in range(2090, 2096))}</main>", base=HUB)[2]
+    assert [(x.text, x.url) for x in contest_links(HUB, links)] == [(f"{y} 甲乙盃機器人競賽", f"https://society.example/event/{y}") for y in range(2090, 2096)]
+
+
 # ---- 哪些連結值得跟 ----
 def link(text, url="https://society.example/x", main=True):
     return Link(text, url, main)

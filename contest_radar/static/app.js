@@ -80,8 +80,10 @@ function facts(c) {
   add("地點", c.location);
   add("方式", MODES[c.mode]);
   add("整理方式", c.ai ? "AI 整理，截止日已由程式對照原文" : "平台資料或規則擷取");
+  const where = (l) => [["web", "societies"].includes(l.source) && /^https?:\/\/(?:www\.)?([^/:?#]+)/i.exec(l.url)?.[1],  // 標題常常一樣，寫出是哪個網站的、它寫哪一天
+    dates.length > 1 && l.deadline && `寫 ${l.deadline} 截止`].filter(Boolean).join("，");
   add("來源", el("ul", {}, ...c.links.map((l) => el("li", {},
-    el("a", { href: safeUrl(l.url), target: "_blank", rel: "noopener noreferrer" }, `${labels.source[l.source] ?? l.source}：${l.title || l.url}`)))));
+    el("a", { href: safeUrl(l.url), target: "_blank", rel: "noopener noreferrer" }, `${labels.source[l.source] ?? l.source}：${l.title || l.url}`), where(l) && `（${where(l)}）`))));
   return dl;
 }
 
@@ -99,6 +101,7 @@ function row(c) {
       el("h3", {}, el("a", { href: safeUrl(c.url), target: "_blank", rel: "noopener noreferrer" }, name)),
       c.organizer && el("p", { class: "org" }, c.organizer),
       c.rounds.length ? el("p", { class: "org" }, `各組或各梯次截止日不同：${c.rounds.map(([day, group]) => `${group} ${day}`).join("；")}`) : null,
+      c.own_date ? el("p", { class: "org" }, "這是某一校自己訂的收件日，你的學校或主辦單位的日期可能不同") : null,
       c.summary && el("p", { class: "summary" }, c.summary),
       el("div", { class: "tags" }, c.recur > 0 ? el("span", { class: "recur" }, RECUR[c.recur]) : null, ...c.domains.map((d) => el("span", {}, labels.domain[d] ?? d))),
       el("details", {}, el("summary", {}, `詳細資料與 ${c.links.length} 個來源`), facts(c))),

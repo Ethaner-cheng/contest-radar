@@ -1,3 +1,4 @@
+import sqlite3
 from argparse import Namespace
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -101,3 +102,40 @@ def test_says_so_while_the_list_is_being_rebuilt(tmp_path, capsys):
     db._c.commit()
     db.close()
     assert "重新整理" in reopen() and reopen() == ""
+
+
+def test_interrupted_rebuild_is_done_again_next_time(tmp_path, monkeypatch, capsys):
+    """更新後第一次開啟要整理一陣子。整理到一半關掉視窗，下次要重做，不能一直留著舊的判斷結果。"""
+    path, url = tmp_path / "x.db", "https://a.tw/1"
+    db = Database(path)
+    db.save(Contest("2026 甲盃機器人競賽", url, "web", ["robotics"]))
+    db.save_page(url, "2026 甲盃機器人競賽", "2026 甲盃機器人競賽\n機器人競賽，歡迎組隊。報名截止：2026年7月31日，請把握時間。")
+    db._c.execute("PRAGMA user_version=1")
+    db._c.commit()
+    db.close()
+
+    def stop(c):  # 視窗被關掉：連線斷了，還沒存的都不算
+        c.close()
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(Database, "_remerge", staticmethod(stop))
+        with pytest.raises(KeyboardInterrupt):
+            Database(path)
+    capsys.readouterr()
+    db = Database(path)
+    assert "重新整理" in capsys.readouterr().out
+    assert [r["deadline"] for r in db.query(status="all")] == ["2026-07-31"]
+    db.close()
+
+
+@pytest.mark.parametrize("cmd", ["serve", "search", "update"])
+def test_second_window_says_why_it_cannot_open(monkeypatch, capsys, cmd):
+    """第一個視窗還在整理清單時又點一次：說明原因，不要丟出一長串英文錯誤。"""
+    def locked(*a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(cli, "busy", lambda port: False)
+    monkeypatch.setattr(cli, "Database", locked)
+    monkeypatch.setattr("contest_radar.app.create_app", locked)
+    monkeypatch.setattr("sys.argv", ["contest-radar", cmd])
+    assert cli.main() == 1
+    assert "另一個視窗" in capsys.readouterr().out

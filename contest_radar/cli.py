@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -143,4 +144,10 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd is None:
         a = ap.parse_args(["serve"])
-    return {"serve": _serve, "search": _search, "update": _update, "doctor": _doctor}[a.cmd](a)
+    try:
+        return {"serve": _serve, "search": _search, "update": _update, "doctor": _doctor}[a.cmd](a)
+    except sqlite3.OperationalError as e:
+        if "locked" not in str(e):
+            raise
+        print("另一個視窗正在使用或整理競賽清單。請等它完成（多半不到一分鐘）再試一次。")
+        return 1

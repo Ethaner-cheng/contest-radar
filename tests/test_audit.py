@@ -150,7 +150,6 @@ def test_page_titles_like_schedule_get_the_contest_name():
 @pytest.mark.parametrize("title,body,name", [
     ("ASME", "2027 國研盃智慧機械競賽\n機械 機構設計", "2027 國研盃智慧機械競賽"),
     ("USACO", "USA Computing Olympiad\nOn-Line Contests\nprogramming contest algorithms", "USACO"),
-    ("NCIR", "再傳捷報!長庚大學團隊獲得 IMS 全球學生競賽第二名\n機械 機構設計 競賽 競賽 競賽", "NCIR"),
 ])
 def test_short_titles_only_change_to_a_real_name(title, body, name, as_of):
     as_of(2026, 12, 26)
@@ -533,3 +532,31 @@ def test_devpost_event_without_a_name_uses_its_address():
     h = {"url": "https://ai-content-engine-hackathon.devpost.com/", "title": "N/A", "submission_period_dates": "", "themes": []}
     assert platforms._devpost_item(h).title == "Ai Content Engine Hackathon"
     assert platforms._devpost_item(h | {"title": "Beta Test 2027"}).title == "Beta Test 2027"
+
+
+@pytest.mark.parametrize("body, name", [
+    # 名稱有連結時自成一行：前後寫著「榮獲」「脫穎而出」的，是別人得過的獎
+    ("賀！某中心團隊榮獲第 21 屆甲乙計量創意獎\n某中心憑藉創新技術於\n第 21 屆甲乙計量創意獎\n中脫穎而出，深獲評審肯定。\n2027 丙丁盃智慧機械競賽－五大考驗，挑戰競技巔峰！\n機械 機構設計", "2027 丙丁盃智慧機械競賽"),
+])
+def test_award_somebody_won_is_not_the_name(body, name, as_of):
+    as_of(2026, 12, 26)
+    assert from_rules(RawItem("web", "https://a.example/1", "NCIR"), "NCIR", body, True).name == name
+
+
+@pytest.mark.parametrize("title, body", [
+    # 標題只有單位的縮寫或「News」，開頭那一則是誰得了獎：整頁沒有一場可以報名的競賽
+    ("NCIR", "某中心 (簡稱某國儀中心；NCIR) 是研究機構。\n恭喜 2025 年首獎團隊赴法國參加\n第二屆 2026 ZMS 全球學生競賽\n，\n榮獲第二名佳績\n本次競賽屬於國際級學生實作競賽，丙丁盃儀器科技創新競賽協辦單位\n機械 機構設計"),
+    ("News | Zorbgroup", "News\n2026-11-04\n狂賀!!!\n本實驗群\n參加\n2026\n甲乙創新材料大賽\n，榮獲\n入選獎\n。\n2024-06-01\n發明競賽銅牌\nDeadline for manuscript submissions: 31 August 2024.\n機械 材料 機構設計"),
+    ("NCIR", "再傳捷報!長庚大學團隊獲得 IMS 全球學生競賽第二名\n機械 機構設計 競賽 競賽 競賽"),
+])
+def test_page_of_awards_won_is_not_a_contest(title, body, as_of):
+    as_of(2026, 12, 26)
+    assert from_rules(RawItem("web", "https://a.example/news/1", title), title, body, True) is None
+
+
+def test_the_group_that_can_still_enter_decides_the_deadline(as_of):
+    as_of(2026, 12, 26)
+    body = ("The Zorb District Cup is an engineering competition for collegiate teams to design distributed energy systems. Register your team for the contest.\nTimeline\nOctober 14, 2026\n– Registration closes for full academic-year participation.\n"
+            "January 21, 2027\n– Registration closes for single-semester participation.\nApril 15, 2027\n– Single-Semester Teams Submission deadline.")
+    c = from_rules(RawItem("web", "https://zorb.example/cup", "Zorb District Cup"), "Zorb District Cup", body, True)
+    assert c.deadline == date(2027, 1, 21) and [d for d, _ in c.rounds] == [date(2026, 10, 14), date(2027, 1, 21)]

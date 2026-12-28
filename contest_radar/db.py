@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .dates import cut_by_rules, find_rounds, last_day, latest_year, published, reported, school_year, verify_quote
+from .dates import OWN_DEADLINE, cut_by_rules, find_rounds, last_day, latest_year, published, reported, school_year, verify_quote
 from .domains import _PATTERNS, classify, ends_as_camp, has_contest_word, is_camp, is_corporate, is_news, off_field, own_post, without_topics
 from .models import Contest
 from .net import canonical
@@ -51,9 +51,12 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 KEEP_CLOSED = 60       # 一般競賽截止後保留的天數
 KEEP_RECURRING = 550   # 例行競賽保留約 18 個月，足以等到下一屆
+_READ = ("web", "societies", "bhuntr", "contestwatchers")   # 日期是從網頁內文讀出來的，不是平台給的
+_BY_PLATFORM = re.compile(r"Submission period:|平台標示截止日")   # 平台自己標的截止日；其餘平台只給活動日期
+SAME_ROUND = 60        # 「115學年度」與「2027」兩種寫法的截止日相差在這幾天內，才是同一場
 NEXT_EDITION = 180    # 截止日相差超過這個天數就視為不同屆；差幾天多半是延長報名
 KEEP_UNDATED = 180     # 沒有任何日期、也很久沒再搜到的競賽
-RULES = 12             # 比對名稱的規則改了就加一，舊資料會重新合併一次
+RULES = 14             # 比對名稱的規則改了就加一，舊資料會重新合併一次
 _SOCIAL = {"youtube", "facebook", "instagram", "threads", "x", "bluesky"}
 _NEWEST = "deadline DESC, year DESC, id"  # 沒寫年份的網頁可能符合好幾屆，歸到最新的一屆
 TOPICAL = {"devpost", "mlh", "ctftime", "drivendata", "luma"}  # 只收黑客松、資安或資料競賽的來源，領域由平台決定
@@ -99,7 +102,10 @@ _TEASER = re.compile(r"^.*(?:\.\.\.|…)\s+[-–—|]\s+(?=\S)")
 _GREET = re.compile(r"^(?:歡迎|敬請|請)(?:踴躍)?(?:報名|參加|投稿)(?=\S{4})")
 _WIKI = re.compile(r"^.*/[^/]*\b(?:competitions|prizes|challenges|contests|awards|events)\b[^/]*/\s*(?=\S.{7})", re.I)  # 「某網站/Prizes and Competitions/某某 Competition」
 _SPONSOR = re.compile(r"(?:\s+(?:sponsored|supported|powered|presented|funded) by\b.*?|\s+(?:details\s+(?:&|and)\s+)?(?:official\s+)?rules(?:\s+(?:&|and)\s+\w+)?|\s*[*†‡]+)(?=\s*$|\s+[|｜–—-]\s)", re.I)
-_TAG = re.compile(r"[【\[(〈《][^【】\[\]()〈〉《》]{0,8}(?:宣傳|宣導|轉發|轉知|轉貼|公告|訊息|快訊|資訊|消息|分享|推廣)[】\])〉》]\s*(?=\S{4})")
+_TAG = re.compile(r"[【\[(〈《][^【】\[\]()〈〉《》]{0,8}(?:宣傳|宣導|轉發|轉知|轉貼|公告|訊息|快訊|資訊|消息|分享|推廣)[】\])〉》]\s*(?=\S{4})|"
+                  r"[【\[](?:熱烈|火熱|開放|開始|現正|線上|活動|競賽|比賽|徵件|徵稿|徵選|報名|延長|倒數|開跑|起跑|即日起|中|[!！\s])+[】\]]\s*(?=\S{4})")
+# 「某某 Contest: $1,000 prizes, due Dec 28」：後半是獎金與截止日
+_PRIZE_DUE = re.compile(r"\s*:\s+[^:]{2,40}\bprizes?, due [A-Z][a-z]{2,8} \d{1,2}$")
 # 「第21屆抗震大作戰 開始報名囉 這是一場…」：名稱後面接的招生用語
 _CALL = re.compile(r"(?<=\S)[\s★☆!！]+(?:現正|即日起|開始|開放|火熱|熱烈|正式|快來|歡迎|踴躍)+報名.*$")
 # 只剩這些字看不出是哪一場，後面的網站名稱要留著
@@ -216,7 +222,7 @@ def _clean_name(title: str) -> str:
     if (s := _SPONSOR.sub("", t)) != t and has_contest_word(s) and not _BARE.fullmatch(s):
         t = s
     t = re.sub(r"^[【\[〔](?:校外|校內|國際|全國|最新)?(?:論文)?(?:競賽|比賽|徵件|徵稿|徵文|活動)(?:資訊|訊息|公告|快訊)?[】\]〕]\s*(?=\S{4})", "", t)
-    t = _TAG.sub("", t)
+    t = _PRIZE_DUE.sub("", _TAG.sub("", t))
     if (m := _CUT.search(t)) and re.search(r"20[12]\d|第\s*\S{1,4}\s*屆", m[1]) and not re.search(_NOUN, t[:m.start()]):
         t = m[1].strip()
     t = _pick(t, re.split(r"\s+[|｜–—-]\s+", t), _PAGE)
@@ -314,6 +320,7 @@ def _worse(new: str, old: str, when: str) -> bool:
 def norm_name(name: str) -> str:
     """比對用名稱：去掉年份與公告用語；中文名稱只留含競賽字樣的那一段。"""
     t = re.sub(r"第([〇零一二三四五六七八九十百]+)屆", _arabic, unicodedata.normalize("NFKC", name).lower())
+    t = re.sub(r"\bregion (\d{1,2})\b", r"r\1", t)  # 「IEEE Region 8」也寫成「IEEE R8」
     t = re.sub(r"(?<=[\u4e00-\u9fff])杯", "盃", _NOISE.sub("", t.translate(_DASH))).strip()
     t = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=\([a-z]{2,6}\)[\u4e00-\u9fff])", "", t)  # 「積體電路 (IC)設計競賽」
     t = re.sub(r"(?<=[\u4e00-\u9fff])([暨及與和])\s*([a-z0-9.+-]*)\s*(?=[\u4e00-\u9fff])", r"\1\2", t)  # 「某某競賽暨 AI 協作挑戰賽」的空格不是分段
@@ -733,8 +740,27 @@ def _name_rank(r) -> tuple[bool, bool, bool, bool]:
     return not _DOCUMENT.search(r["name"]), not topic_only(r["norm"]), bool(re.search(rf"{_NOUN}$", r["norm"])), has_contest_word(r["name"])
 
 
+def _one_edition(a, b) -> bool:
+    """「115學年度某某盃」與「2027某某盃」是不是同一屆：學年度從 2026 年 8 月到隔年 7 月，要看截止日落在哪裡。"""
+    if not (a["year"] and b["year"]) or a["year"] == b["year"] or ("學年" in a["name"]) == ("學年" in b["name"]):
+        return False
+    if "學年" in b["name"]:
+        a, b = b, a
+    if not (begins := school_year(a["name"])):
+        return False
+    day = lambda r: r["deadline"] or (r["event_start"] if "event_start" in r.keys() else None)  # noqa: E731
+    here, there = day(a), day(b)
+    if there:  # 兩邊都有日期、卻差了兩個月以上：是同一個學年裡秋天一場、春天一場
+        near = not here or abs((date.fromisoformat(here) - date.fromisoformat(there)).days) <= SAME_ROUND
+        return near and f"{begins}-08-01" <= there <= f"{begins + 1}-07-31" and b["year"] in (begins, begins + 1)
+    # 寫年份的那一筆還沒公布日期：學年度那一場還沒截止，說的才是同一場；已經截止了，就是下一屆
+    return bool(here) and here >= date.today().isoformat() and b["year"] in (int(here[:4]), begins + 1)
+
+
 def same_event(a, b) -> bool:
     """名稱相同，而且不是不同單位、組別或地點，也不是相隔半年以上的另一屆。"""
+    if _one_edition(a, b):
+        a = {**dict(a), "year": b["year"]}
     if not same_contest(a["norm"], a["year"], b["norm"], b["year"]) and not same_brand(a, b) and not linked(a, b):
         return False
     if distinct(a, b):
@@ -747,10 +773,10 @@ def same_event(a, b) -> bool:
 def succeeds(a, b) -> bool:
     """a 是否為 b 的下一屆（或更後面的一屆）。"""
     key = series_key(a["norm"])
-    if not key or key != series_key(b["norm"]) or not newer(a, b):
+    if not key or key != series_key(b["norm"]) or not newer(a, b) or _one_edition(a, b):
         return False
     differ = hosts_differ(a, b)
-    return differ is False or (differ is None and not topic_only(a["norm"]))
+    return differ is False or (differ is None and not topic_only(key))  # 「第三屆無人機創意競賽」很多單位都辦，不知道主辦是誰就不能當成前一屆
 
 
 # 最後一個已知的日子。沒有截止日但活動已結束，也算截止；什麼日期都沒有時看是哪一年的場次：
@@ -795,7 +821,6 @@ class Database:
             self._c.execute("ALTER TABLE runs ADD COLUMN daily INTEGER NOT NULL DEFAULT 0")
         changed = []
         fresh_rules = self._c.execute("PRAGMA user_version").fetchone()[0] >= RULES
-        self._c.execute(f"PRAGMA user_version={RULES}")
         for r in self._c.execute("SELECT id, name, norm, year FROM contests").fetchall():  # 名稱規則更新後，舊資料要用同一套
             name = clean_name(r["name"]) or r["name"]
             if (name, norm := norm_name(name) or name.lower(), year := latest_year(name) or r["year"]) != (r["name"], r["norm"], r["year"]):
@@ -814,6 +839,7 @@ class Database:
                 self._redate(self._c)
                 self._remerge(self._c)
                 self._recheck(self._c)
+            self._c.execute(f"PRAGMA user_version={RULES}")  # 最後才記，和整理的結果一起存：整理到一半被關掉，下次要重做
             return
         self._c.execute("ALTER TABLE contests ADD COLUMN recur INTEGER NOT NULL DEFAULT 0")
         self._c.execute("ALTER TABLE contests ADD COLUMN recur_note TEXT NOT NULL DEFAULT ''")
@@ -822,6 +848,7 @@ class Database:
                 "SELECT p.text FROM links l JOIN pages p ON p.url=l.url WHERE l.contest_id=?", (r["id"],))] or [r["summary"]]
             level, note = max((recurrence(r["name"], t) for t in texts), key=lambda x: x[0])
             self._c.execute("UPDATE contests SET recur=?, recur_note=? WHERE id=?", (level, note, r["id"]))
+        self._c.execute(f"PRAGMA user_version={RULES}")
 
     def close(self) -> None:
         self._c.close()
@@ -860,6 +887,9 @@ class Database:
             for cid in ids[:-1]:
                 Database._absorb(c, cid)
         Database._remerge(c)  # 存進來時還看不出相同、後來補上日期或名稱才相同的
+        for r in c.execute("SELECT DISTINCT c.id FROM contests c JOIN links l ON l.contest_id=c.id WHERE c.rounds='[]' AND c.deadline<? AND l.deadline>=?",
+                           (date.today().isoformat(),) * 2).fetchall():  # 一校的收件日過了，換下一校的
+            Database._agree(c, r["id"])
         groups: dict[str, list[sqlite3.Row]] = {}
         for r in c.execute("SELECT id,name,norm,year,deadline,organizer,recur FROM contests"):
             if key := series_key(r["norm"]):
@@ -879,6 +909,8 @@ class Database:
         c.execute(f"DELETE FROM contests WHERE starred=0 AND (({_LAST_DAY}<? AND recur=0 AND school_end(name)<?) OR {_LAST_DAY}<?)",
                   (day(KEEP_CLOSED), day(0), day(KEEP_RECURRING)))
         c.executemany(f"DELETE FROM contests WHERE id=? AND starred=0 AND {_LAST_DAY}<?", [(i, day(KEEP_CLOSED)) for i in old])
+        # 已經有更新的一屆，沒寫日期的舊一屆也一定辦完了，不能列成還能報名
+        c.executemany("DELETE FROM contests WHERE id=? AND starred=0 AND COALESCE(deadline,event_end,event_start) IS NULL", [(i,) for i in old])
         c.execute("DELETE FROM contests WHERE starred=0 AND COALESCE(deadline,event_end,event_start) IS NULL AND last_seen<?", (day(KEEP_UNDATED),))
 
     def runs(self, limit: int = 12, daily: int = 3) -> list[dict]:
@@ -978,11 +1010,17 @@ class Database:
                 better = x.ai and (not row["ai"] or row["url"] == url)
                 pick = lambda new, old: (new or old) if better else (old or new)  # noqa: E731
                 same_page = row["url"] == url
+                # 平台寫明的日期比較可靠；官網常常還放著去年的
+                given = x.source in _READ and not x.ai and (at := c.execute("SELECT source FROM links WHERE url=?", (url,)).fetchone()) and at["source"] not in _READ
                 due, quote = row["deadline"], row["deadline_quote"]
-                if x.deadline and (same_page or not due):
+                # 平台沒給截止日、那一天是從網頁讀的，或平台給的已經過了：網頁現在寫得比較晚，就是延長了，或換成下一屆
+                later = x.deadline and due and iso(x.deadline) > due and (due < today or not _BY_PLATFORM.match(quote or ""))
+                if x.deadline and (same_page and (not given or later) or not due):
                     due, quote = iso(x.deadline), x.deadline_quote
                 quote = quote or x.deadline_quote
-                if row["event_end"] and not (same_page and not row["event_start"] and not held):  # 只知道「某日以前已結束」的，同一頁不再這麼寫就是又開放了
+                moved = same_page and x.event_start and (x.ai or not row["ai"]) and not (given and row["event_start"] and not (iso(x.event_start) > (row["event_end"] or row["event_start"]) < today))  # 改期，或同一頁換成下一屆：以現在寫的為準
+                other = x.event_start and row["event_start"] and iso(x.event_start) != row["event_start"]  # 同名活動的另一站，不能拿它的結束日來配
+                if not moved and (other or row["event_end"] and not (same_page and not row["event_start"] and not held)):  # 只知道「某日以前已結束」的，同一頁不再這麼寫就是又開放了
                     held = row["event_end"]
                 # 社群貼文的標題常被截斷；有更完整的名稱就換掉。
                 fuller = bool(re.search(rf"{_NOUN}$", norm)) and not re.search(rf"{_NOUN}$", row["norm"])
@@ -997,7 +1035,7 @@ class Database:
                     (name if rename else row["name"], norm if rename else row["norm"],
                      year if rename and same_page and year else row["year"] or year,
                      pick(x.organizer, row["organizer"]), pick(x.summary, row["summary"]), json.dumps(doms), due, quote,
-                     row["event_start"] or iso(x.event_start), held,
+                     iso(x.event_start) if moved else row["event_start"] or iso(x.event_start), held,
                      pick(x.location, row["location"]), pick(x.mode, row["mode"]), x.region if same_page and x.region else row["region"] or x.region,
                      pick(x.eligibility, row["eligibility"]), pick(x.prize, row["prize"]), int(row["ai"] or x.ai), today, cid))
                 if x.recur > row["recur"]:
@@ -1044,7 +1082,10 @@ class Database:
 
     @staticmethod
     def _agree(c: sqlite3.Connection, cid: int) -> None:
-        """來源寫的截止日不一致時，採用至少兩個來源都有的日期；有好幾個就取最晚的，因為常見原因是延長報名。"""
+        """來源寫的截止日不一致時，採用至少兩個來源都有的日期；有好幾個就取最晚的，因為常見原因是延長報名。
+
+        各校先收件再送主辦單位，所以比各校都晚的那個是主辦單位的；沒有的話，用最早、還沒過的一校。
+        """
         seen: dict[str, list[str]] = {}
         # 去年的轉貼不能蓋過今年的官網，所以只比較和最晚日期相近的。
         for r in c.execute("SELECT deadline, deadline_quote FROM links WHERE contest_id=? AND deadline IS NOT NULL", (cid,)):
@@ -1062,6 +1103,11 @@ class Database:
         shared = [d for d in shared if any(_SIGNUP.search(q) for q in seen[d])] or shared
         if len(seen) > 1 and shared:
             c.execute("UPDATE contests SET deadline=?, deadline_quote=? WHERE id=?", (max(shared), seen[max(shared)][0], cid))
+        elif len(seen) > 1 and (own := sorted(d for d, quotes in seen.items() if OWN_DEADLINE.search(quotes[0]))):
+            host = sorted(d for d in seen if d > own[-1])
+            now = c.execute("SELECT deadline FROM contests WHERE id=?", (cid,)).fetchone()["deadline"]
+            due = now if now in host else next((d for d in host or own if d >= date.today().isoformat()), (host or own)[-1])
+            c.execute("UPDATE contests SET deadline=?, deadline_quote=? WHERE id=?", (due, seen[due][0], cid))
 
     @staticmethod
     def _absorb(c: sqlite3.Connection, cid: int) -> int:
@@ -1097,16 +1143,46 @@ class Database:
 
     @staticmethod
     def _redate(c: sqlite3.Connection) -> None:
-        """日期規則改過後，用存下來的網頁重讀截止日，沒有任何日期的補上活動日；寫明已截止又沒有日期的移除。AI 從原文找到、規則讀不到的照舊。"""
-        from .pipeline import page_title, read_deadline, read_event
+        """日期規則改過後，用存下來的網頁重讀截止日、活動日與梯次；寫明已截止又沒有日期的移除。AI 從原文找到、規則讀不到的，以及平台給的照舊。"""
+        from .pipeline import opening_day, page_title, read_deadline, read_event, read_rounds
+        seen: dict[int, list[sqlite3.Row]] = {}
+        for r in c.execute("SELECT c.id, c.name, c.ai, c.event_start, c.rounds, l.source, l.url, l.title, p.title AS page, p.text FROM contests c"
+                           " JOIN links l ON l.contest_id=c.id LEFT JOIN pages p ON p.url=l.url WHERE c.event_start IS NOT NULL OR c.rounds<>'[]' ORDER BY l.url<>c.url"):
+            seen.setdefault(r["id"], []).append(r)
+        for cid, pages in seen.items():
+            if not all(r["text"] for r in pages):  # 有一頁沒存下來，日期可能就是從那裡來的
+                continue
+            ruled = not pages[0]["ai"] and all(r["source"] in ("web", "societies") for r in pages)
+            held, rounds = [], []
+            for r in pages:
+                title = page_title(r["page"], r["title"])
+                if when := read_event(r["name"], title, r["text"], read_deadline(title, r["text"], r["url"]).maybe):
+                    held.append(tuple(d.isoformat() for d in when))
+                elif day := opening_day(r["text"], r["url"]):
+                    held.append((day.isoformat(),) * 2)
+                if found := read_rounds(r["name"], title, r["text"], r["url"]):
+                    rounds.append(json.dumps([[d.isoformat(), label] for d, label in found], ensure_ascii=False))
+            if ruled and held and r["event_start"] and r["event_start"] not in (start for start, _ in held):
+                c.execute("UPDATE contests SET event_start=?, event_end=? WHERE id=?", (*held[0], cid))
+            if r["rounds"] != "[]" and r["rounds"] not in rounds:
+                c.execute("UPDATE contests SET rounds=? WHERE id=?", (rounds[0] if rounds else "[]", cid))
+                Database._next_round(c, cid)
         for r in c.execute("SELECT c.id, c.name, l.title, p.title AS page, p.text FROM contests c JOIN links l ON l.contest_id=c.id JOIN pages p ON p.url=l.url"
                            " WHERE COALESCE(c.deadline,c.event_start,c.event_end) IS NULL AND l.source IN ('web','societies') ORDER BY l.url<>c.url").fetchall():
             if when := read_event(r["name"], page_title(r["page"], r["title"]), r["text"]):
                 c.execute("UPDATE contests SET event_start=?, event_end=? WHERE id=? AND event_start IS NULL", (*(d.isoformat() for d in when), r["id"]))
-        for r in c.execute("SELECT l.url, l.title, l.deadline, l.deadline_quote AS quote, l.contest_id AS id, p.title AS page, p.text, c.deadline AS due, COALESCE(c.event_end,c.event_start,'9') AS held, c.recur, c.norm, c.starred, c.hidden,"
+        grouped: set[int] = set()
+        for r in c.execute("SELECT l.url, l.title, l.deadline, l.deadline_quote AS quote, l.contest_id AS id, c.name, p.title AS page, p.text, c.deadline AS due, COALESCE(c.event_end,c.event_start,'9') AS held, c.recur, c.norm, c.starred, c.hidden,"
                            " (SELECT count(*) FROM links x WHERE x.contest_id=c.id) AS n FROM links l JOIN pages p ON p.url=l.url JOIN contests c ON c.id=l.contest_id"
                            " WHERE l.source IN ('web','societies') AND c.rounds='[]'").fetchall():
-            got = read_deadline(page_title(r["page"], r["title"]), r["text"], r["url"])
+            if r["id"] in grouped:
+                continue
+            title = page_title(r["page"], r["title"])
+            if r["due"] and r["due"] < date.today().isoformat() and (found := read_rounds(r["name"], title, r["text"], r["url"])):  # 這一組截止了，別組還能報名
+                Database._set_rounds(c, r["id"], found)
+                grouped.add(r["id"])
+                continue
+            got = read_deadline(title, r["text"], r["url"])
             if got.closed:
                 if not r["due"] and r["held"] >= date.today().isoformat() and r["n"] == 1 and not r["starred"] and not r["hidden"]:
                     if r["held"] == "9" and r["recur"] == 2 and not topic_only(r["norm"]):  # 每年辦的留著等下一屆，標成已結束
@@ -1115,6 +1191,11 @@ class Database:
                         c.execute("DELETE FROM contests WHERE id=?", (r["id"],))
                 continue
             new = got.due.isoformat() if got.due else None
+            if new and new == r["deadline"] and got.quote != r["quote"] and OWN_DEADLINE.search(got.quote) and not OWN_DEADLINE.search(r["quote"]):
+                c.execute("UPDATE links SET deadline_quote=? WHERE url=?", (got.quote, r["url"]))
+                c.execute("UPDATE contests SET deadline_quote=? WHERE id=? AND deadline=? AND deadline_quote=?", (got.quote, r["id"], new, r["quote"]))
+                Database._agree(c, r["id"])
+                continue
             if new == r["deadline"] or r["deadline"] and not cut_by_rules(r["deadline"], r["quote"], r["text"]) and verify_quote(r["deadline"], r["quote"], r["text"]):
                 continue
             c.execute("UPDATE links SET deadline=?, deadline_quote=? WHERE url=?", (new, got.quote if new else "", r["url"]))
@@ -1124,11 +1205,15 @@ class Database:
                 c.execute("UPDATE contests SET deadline=?, deadline_quote=? WHERE id=?", (*(due or (None, got.quote)), r["id"]))
             Database._agree(c, r["id"])
 
+        for r in c.execute("SELECT c.id, c.name, l.title, p.title AS page, p.text FROM contests c JOIN links l ON l.contest_id=c.id JOIN pages p ON p.url=l.url WHERE c.recur<2").fetchall():
+            level, note = max(recurrence(name, r["text"]) for name in {r["name"], clean_name(r["title"] or ""), clean_name(r["page"] or "")})
+            c.execute("UPDATE contests SET recur=?, recur_note=? WHERE id=? AND recur<?", (level, note, r["id"], level))
+
     @staticmethod
     def _recheck(c: sqlite3.Connection) -> None:
         """分類規則改過後，用存下來的網頁重新判斷領域，已不相關的移除。收藏、隱藏，以及使用者指名找來的（沒有領域）不動。"""
         from .lists import is_index, not_one
-        from .pipeline import _VAGUE, only_news, tidy
+        from .pipeline import _VAGUE, decided, only_news, tidy
         from .sources.societies import owner
         fields = ("organizer", "summary", "prize", "eligibility", "location")
         for r in c.execute(f"SELECT id,{','.join(fields)} FROM contests").fetchall():  # 舊版沒有清掉的標籤與填充字
@@ -1145,8 +1230,9 @@ class Database:
             if is_index(name) or vague and links and not r["day"] and all(only_news(x["text"] or "") for x in links):
                 c.execute("DELETE FROM contests WHERE id=?", (r["id"],))
                 continue
-            if links and not r["day"] and all(x["source"] in ("web", "societies") and is_news(x["title"]) for x in links):  # 只有賽後新聞：每年辦的標成已結束，其餘移除
-                ended = r["recur"] and next((d for x in links if (d := reported(x["text"] or "", x["url"]))), None)
+            over = [decided(f"{r['name']} {x['title']}", x["text"] or "", x["url"]) for x in links] if not r["day"] and all(x["source"] in ("web", "societies") for x in links) else []
+            if over and all(d or is_news(x["title"]) for x, d in zip(links, over)):  # 只有賽後新聞，或得獎者早就公布了：每年辦的標成已結束，其餘移除
+                ended = r["recur"] and next((d for x, out in zip(links, over) if (d := out or reported(x["text"] or "", x["url"]))), None)
                 if ended:
                     c.execute("UPDATE contests SET event_end=? WHERE id=?", (ended.isoformat(), r["id"]))
                 else:
@@ -1348,6 +1434,7 @@ class Database:
             r["rounds"] = json.loads(r["rounds"])
             r["links"] = links.get(r["id"], [])
             r["days_left"] = (date.fromisoformat(r["deadline"]) - today).days if r["deadline"] else None
+            r["own_date"] = bool(r["deadline"] and OWN_DEADLINE.search(r["deadline_quote"]))
             last = r.pop("last_day")
             r["over"] = not r["deadline"] and bool(last) and last < today.isoformat()
             for k in ("starred", "hidden", "ai"):
